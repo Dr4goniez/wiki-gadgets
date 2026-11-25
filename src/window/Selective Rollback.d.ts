@@ -3,10 +3,9 @@ export type InterfaceDirection = 'ltr' | 'rtl';
 /**
  * The parent node that rollback links should look for to generate SR checkboxes.
  * * `string` - The CSS selector of the parent node.
- * * `false` - No checkboxes should be generated.
- * * `null` - The current page is Recentchanges or Watchlist.
+ * * `null` - No checkboxes should be generated.
  */
-export type ParentNode = 'li' | '#mw-diff-ntitle2' | false | null;
+export type ParentNode = 'li' | '#mw-diff-ntitle2' | null;
 
 declare global {
 	interface Window {

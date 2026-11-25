@@ -2,7 +2,7 @@
  * Selective Rollback
  *
  * @author [[User:Dragoniez]]
- * @version 5.1.11
+ * @version 5.1.12
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/Selective_Rollback
  *
  * Some functionality in this script is adapted from:
@@ -18,7 +18,7 @@
 (() => {
 // **************************************************************************************************
 
-const version = '5.1.11';
+const version = '5.1.12';
 
 // Run this script only when on /wiki/$1 or /w/index.php
 if (
@@ -163,21 +163,24 @@ class SelectiveRollback {
 	 * @private
 	 */
 	static getParentNode() {
-		const spName = mw.config.get('wgCanonicalSpecialPageName');
+		const spName = mw.config.get('wgCanonicalSpecialPageName') || '';
 		let /** @type {ParentNode} */ parentNode;
 		if (isOnRCW) {
 			parentNode = null;
 		} else if (
 			mw.config.get('wgAction') === 'history' ||
-			(spName && ['Contributions', 'IPContributions', 'GlobalContributions'].includes(spName)) ||
+			(['Contributions', 'IPContributions', 'GlobalContributions'].includes(spName)) ||
 			(spName === 'SuggestedInvestigations' && wgTitle.split('/')[1] === 'detail')
 		) {
 			parentNode = 'li';
 		} else if (typeof mw.config.get('wgDiffNewId') === 'number') {
 			parentNode = '#mw-diff-ntitle2';
-		} else if (document.querySelector('.mw-changeslist-line')) {
+		} else if (
+			spName === 'AbuseReview' ||
 			// SR checkboxes shouldn't be generated when Special:Recentchanges is transcluded
-			parentNode = false;
+			document.querySelector('.mw-changeslist-line')
+		) {
+			parentNode = null;
 		} else {
 			const date = new Date().toJSON().replace(/T[^T]+$/, '').replace(/-/g, '');
 			const err = '[SR] Parent node could not be defined.';
