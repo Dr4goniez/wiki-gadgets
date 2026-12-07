@@ -5,16 +5,19 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.0.6
+ * @version 2.0.7
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
 // @ts-check
+/// <reference types="./window/TitleWidget.d.ts" />
+/// <reference types="./window/TitlesMultiselectWidget.d.ts" />
+/// <reference types="./window/NamespacesMultiselectWidget.d.ts" />
 /* global mw, OO */
 (() => {
 // **********************************************************************
 
-const VERSION = '2.0.6';
+const VERSION = '2.0.7';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -39,7 +42,7 @@ if (
 	return;
 }
 
-// Don't run the script on Special:Block and Special:Unblock
+// Don't run the script on Special:Block or Special:Unblock
 const wgCanonicalSpecialPageName = mw.config.get('wgCanonicalSpecialPageName');
 if (wgCanonicalSpecialPageName === 'Block' || wgCanonicalSpecialPageName === 'Unblock') {
 	return;
