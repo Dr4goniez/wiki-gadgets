@@ -5,7 +5,7 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.0.7
+ * @version 2.0.8
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
@@ -17,7 +17,7 @@
 (() => {
 // **********************************************************************
 
-const VERSION = '2.0.7';
+const VERSION = '2.0.8';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -3850,6 +3850,18 @@ function AjaxBlockDialogFactory() {
 			let /** @type {OO.ui.MessageWidget.ConfigOptions['type']} */ msgType;
 			let /** @type {JQuery<HTMLElement>} */ $logLines;
 			if (Array.isArray(options)) {
+				const blockSelector = field.getTargetField().setBlockSelector({
+					classes: ['ajaxblock-dialog-blockselector'],
+					items: options,
+				});
+				if (field instanceof BlockUser && field.getTargetField().canAddBlock()) {
+					// Uncheck "add block" when a radio option is selected
+					blockSelector.on('select', (selectedOptions) => {
+						if (selectedOptions) {
+							field.cbAddBlock.setSelected(false);
+						}
+					});
+				}
 				msgKey = data.type === 'unblock'
 					? 'ajaxblock-dialog-message-existingblocks-unblock'
 					: (wgEnableMultiBlocks
@@ -3857,10 +3869,6 @@ function AjaxBlockDialogFactory() {
 					: 'ajaxblock-dialog-message-existingblocks'
 					);
 				msgType = 'warning';
-				const blockSelector = field.getTargetField().setBlockSelector({
-					classes: ['ajaxblock-dialog-blockselector'],
-					items: options,
-				});
 				$logLines = blockSelector.$element;
 			} else {
 				msgKey = data.target.isAnon()
@@ -5455,7 +5463,8 @@ class BlockUser extends BlockField {
 	 * @returns {?{ params: BlockParams; warnings: (keyof LoadedMessages)[]; }}
 	 */
 	buildParams(data, context) {
-		const base = this.targetField.buildParams(data);
+		const addingBlock = this.targetField.canAddBlock() && this.cbAddBlock.isSelected();
+		const base = this.targetField.buildParams(data, addingBlock);
 		if (!base) {
 			return null;
 		}
@@ -5474,7 +5483,7 @@ class BlockUser extends BlockField {
 				nocreate: this.cbCreateAccount.isSelected(),
 				noemail: this.cbSendEmail.isSelected(),
 				allowusertalk: !this.cbUserTalk.isSelected(),
-				newblock: this.cbAddBlock.isSelected(),
+				newblock: addingBlock,
 			},
 			this.getPartialBlockParams(),
 			this.getWatchUserParams()
@@ -6001,9 +6010,10 @@ class TargetField {
 	 * Builds base parameters to the API.
 	 *
 	 * @param {BlockLink} data
+	 * @param {boolean} [addingBlock]
 	 * @returns {?{ params: BaseParams; warnings: (keyof LoadedMessages)[]; }}
 	 */
-	buildParams(data) {
+	buildParams(data, addingBlock = false) {
 		let /** @type {?number} */ id = null;
 		let /** @type {?string} */ user = null;
 		const /** @type {BaseParams} */ params = Object.create(null);
@@ -6011,7 +6021,7 @@ class TargetField {
 		params.action = data.type;
 		const isUnblock = data.type === 'unblock';
 
-		if (this.blockSelector) {
+		if (this.blockSelector && !addingBlock) {
 			const item = this.blockSelector.findFirstSelectedItem();
 			if (!item) {
 				// When the block selector is present, the target of the (un)block must be selected
