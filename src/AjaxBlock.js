@@ -5,7 +5,7 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.0.8
+ * @version 2.0.9
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
@@ -17,7 +17,7 @@
 (() => {
 // **********************************************************************
 
-const VERSION = '2.0.8';
+const VERSION = '2.0.9';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -1036,52 +1036,41 @@ class AjaxBlock {
 	async executeInternalDoRequest(data, params, key, processing, gen) {
 		// Perform the block/unblock
 		const request = DEBUG_MODE ? AjaxBlock.testExecute : AjaxBlock.execute;
-		let code = '';
-		/** @type {JQuery<HTMLElement> | ApiResponseBlock | ApiResponseUnblock} */
+
+		/** @type {[string, JQuery<HTMLElement>] | ApiResponseBlock | ApiResponseUnblock} */
 		// @ts-expect-error Type of params isn't inferred correctly
-		const result = await request(params, data).catch((c, err) => {
-			code = c;
+		const result = await request(params, data).catch((code, err) => {
 			console.error(err);
-			return AjaxBlockServices.getApi().getErrorMessage(err);
+			return [code, AjaxBlockServices.getApi().getErrorMessage(err)];
 		});
+
 		if (gen !== this.executionGeneration) {
 			// This instance has been re-initialized: skip post-processing since blockLookup
 			// is no longer up-to-date
 			return;
 		}
 
-		// Process the result
-		let /** @type {ProcessedBlockLink[]} */ processed;
-		if (result instanceof $) {
+		// Update the block store based on the result of the request
+		let options;
+		if (Array.isArray(result)) {
+			const [code, $error] = result;
 			const linksRestorable = params.action === 'block'
 				? this.blockLookup.updateFromFailedBlock(code, params)
 				: this.blockLookup.updateFromFailedUnblock(code, params);
 
-			mw.notify(result, { type: 'error', autoHideSeconds: 'long' });
-			processed = AjaxBlock.postProcessLinks(processing, params, { code, shouldLock: !linksRestorable });
+			mw.notify($error, { type: 'error', autoHideSeconds: 'long' });
+			options = { code, shouldLock: !linksRestorable };
+		} else if (params.action === 'block') {
+			this.blockLookup.updateFromSuccessfulBlock(/** @type {ApiResponseBlock} */ (result));
+			options = { shouldLock: false };
 		} else {
-			let otherBlocks;
-			if (params.action === 'block') {
-				// @ts-expect-error ApiResponseBlock
-				const res = /** @type {ApiResponseBlock} */ (result);
-				otherBlocks = this.blockLookup.updateFromSuccessfulBlock(res);
-			} else {
-				// @ts-expect-error ApiResponseUnblock
-				const res = /** @type {ApiResponseUnblock} */ (result);
-				otherBlocks = this.blockLookup.updateFromSuccessfulUnblock(res);
-			}
-
-			const shouldLock = !otherBlocks
-				? false
-				: /** @type {(obj: ProcessedBlockLink) => boolean} */ ({ link }) => {
-					// Find (un)block links that target an ID of a still active block
-					const targetId = link.target.getId();
-					return targetId !== null && otherBlocks.some((obj) => obj.id === targetId);
-				};
-			processed = AjaxBlock.postProcessLinks(processing, params, { shouldLock });
+			this.blockLookup.updateFromSuccessfulUnblock(/** @type {ApiResponseUnblock} */ (result));
+			options = { shouldLock: false };
 		}
 
-		const restorable = processed.filter(({ link }) => !link.locked);
+		// Reflect the result to the links associated with the target
+		const marked = AjaxBlock.postProcessLinks(processing, params, options);
+		const restorable = marked.filter(({ link }) => !link.locked);
 		if (!restorable.length) {
 			return;
 		}
@@ -1105,9 +1094,8 @@ class AjaxBlock {
 	 * @param {BlockParams | UnblockParams} params
 	 * @param {object} options
 	 * @param {string} [options.code] An error code on failure
-	 * @param {boolean | ((obj: ProcessedBlockLink) => boolean)} options.shouldLock
-	 * A boolean indicating whether the processed link should be locked (i.e., excluded
-	 * from future processing and not restored), or a function returning such a boolean
+	 * @param {boolean} options.shouldLock A boolean indicating whether the marked link
+	 * should be locked (i.e., excluded from future processing and not restored)
 	 * @returns {ProcessedBlockLink[]}
 	 * @private
 	 */
@@ -1116,31 +1104,14 @@ class AjaxBlock {
 		const processed = [];
 
 		for (const obj of processing) {
-			const { link } = obj;
-
-			// Should we mark this link as processed?
-			let targetId;
-			if (
-				// The action matches, and
-				link.type === params.action && (
-					// The operation is username-based (a username-based operation indicates
-					// the target wasn't blocked, or adding a new block; see TargetField.init)
-					params.user !== undefined ||
-					// --- The operation is ID-based ---
-					// The link doesn't target a block ID (i.e., targets the username)
-					(targetId = link.target.getId()) === null ||
-					// The link targets the same block ID
-					params.id === targetId
-				)
-				// Note: this condition also matches the originally clicked link
-			) {
-				const result = code === undefined
+			if (obj.link.type === params.action) {
+				const marked = code === undefined
 					? BlockLinkUtil.markAsSuccess(obj, params.action)
 					: BlockLinkUtil.markAsFailure(obj, params.action, code);
-				if (typeof shouldLock === 'function' ? shouldLock(result) : shouldLock) {
-					result.link.locked = true;
+				if (shouldLock) {
+					marked.link.locked = true;
 				}
-				processed.push(result);
+				processed.push(marked);
 				continue;
 			}
 			BlockLinkUtil.restoreLink(obj);
@@ -2245,7 +2216,7 @@ class BlockLookup {
 
 	/**
 	 * @param {ApiResponseBlock} res
-	 * @returns {?ApiResponseQueryListBlocks[]} Other active blocks, or null if none
+	 * @returns {void}
 	 */
 	updateFromSuccessfulBlock(res) {
 		const datum = BlockLookup.convertBlockResponseToQueryBlocksResponse(res);
@@ -2259,11 +2230,6 @@ class BlockLookup {
 			// Reblock
 			this.data[index] = datum;
 		}
-
-		// Does the user have other active blocks?
-		const blocks = /** @type {ApiResponseQueryListBlocks[]} */ (this.getBlocksByUsername(res.user))
-			.filter((obj) => obj.id !== datum.id);
-		return blocks.length ? blocks : null;
 	}
 
 	/**
@@ -2313,27 +2279,21 @@ class BlockLookup {
 
 	/**
 	 * @param {ApiResponseUnblock} res
-	 * @returns {?ApiResponseQueryListBlocks[]} Other active blocks, or null if none
+	 * @returns {void}
 	 */
 	updateFromSuccessfulUnblock(res) {
-		const { id, user } = res;
+		// Note: `res.user` is an empty string when lifting an autoblock
+		const { id } = res;
 
 		const index = this.idMap.get(id);
 		if (index === undefined) {
 			console.warn(`Block with ID #${id} not found`);
-			return null;
+			return;
 		}
 
 		// Remove the lifted block entry
 		this.data.splice(index, 1);
 		this.mapData();
-
-		// Does the user have other active blocks?
-		if (!user) {
-			// `user` is an empty string when lifting an autoblock
-			return null;
-		}
-		return this.getBlocksByUsername(user);
 	}
 
 	/**
