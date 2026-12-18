@@ -1,7 +1,7 @@
 /**
  * MarkBLocked-core
  * @author [[User:Dragoniez]]
- * @version 3.3.6
+ * @version 3.3.7
  *
  * @see https://ja.wikipedia.org/wiki/MediaWiki:Gadget-MarkBLocked-core.css – Style sheet
  * @see https://ja.wikipedia.org/wiki/MediaWiki:Gadget-MarkBLocked.js – Loader module
@@ -25,7 +25,7 @@
 // const MarkBLocked = (() => {
 module.exports = (() => {
 
-const VERSION = '3.3.6';
+const VERSION = '3.3.7';
 
 class MarkBLocked {
 
@@ -438,6 +438,9 @@ class MarkBLocked {
 
 		// When a new IP element is revealed, queue it for batch markup
 		ipRevealHook.add(/** @param {JQuery<HTMLElement>} $element */ ($element) => {
+			if (!this.enabled) {
+				return;
+			}
 			$batchRevealed = $batchRevealed.add($element);
 			clearTimeout(revealHookTimeout);
 
@@ -445,7 +448,9 @@ class MarkBLocked {
 			revealHookTimeout = setTimeout(() => {
 				const $revealed = $batchRevealed;
 				$batchRevealed = $([]);
-				this.markup($revealed, isRCW);
+				if (this.enabled) { // MarkBLocked may have been disabled while waiting
+					this.markup($revealed, isRCW);
+				}
 			}, 100);
 		});
 	}
@@ -623,7 +628,9 @@ class MarkBLocked {
 				article: new RegExp(
 					mw.util.escapeRegExp(mw.config.get('wgArticlePath')).replace('\\$1', '([^#?]+)')
 				),
-				script: new RegExp(mw.config.get('wgScript') + '\\?title=([^#&]+)'),
+				script: new RegExp(
+					mw.util.escapeRegExp(mw.config.get('wgScript')) + '.*?[?&]title=([^#&]+)'
+				),
 				special: new RegExp(`^${rSpecialNoTarget}($|/)`, 'i'),
 				user: new RegExp(`^(?:${rSpecial}/|${rUser})([^/#]+|[a-f\\d:\\.]+/\\d\\d)$`, 'i'),
 			};
@@ -640,6 +647,14 @@ class MarkBLocked {
 			local: userrights.has('apihighlimits') ? 500 : 50,
 			meta: userrights_meta.has('apihighlimits') ? 500 : 50,
 		};
+
+		/**
+		 * Whether markup is currently enabled. Temporarily turned off via the toggle button on RCW.
+		 *
+		 * @type {boolean}
+		 * @private
+		 */
+		this.enabled = true;
 	}
 
 	/**
@@ -899,6 +914,7 @@ class MarkBLocked {
 			title: this.getMessage('toggle-title-enabled'),
 		}).on('click', () => {
 			const disable = toggle.getFlags().includes('progressive');
+			this.enabled = !disable;
 			let icon, title, hookToggle, msg;
 			if (disable) {
 				icon = 'lock';
@@ -1159,7 +1175,11 @@ class MarkBLocked {
 			} else {
 				return;
 			}
-			pagetitle = decodeURIComponent(pagetitle).replace(/ /g, '_');
+			try {
+				pagetitle = decodeURIComponent(pagetitle).replace(/ /g, '_');
+			} catch (_) {
+				return;
+			}
 
 			// Extract a username from the pagetitle
 			let tar, username;
