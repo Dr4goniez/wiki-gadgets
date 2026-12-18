@@ -1,7 +1,7 @@
 /**
  * MarkBLocked-core
  * @author [[User:Dragoniez]]
- * @version 3.3.4
+ * @version 3.3.5
  *
  * @see https://ja.wikipedia.org/wiki/MediaWiki:Gadget-MarkBLocked-core.css – Style sheet
  * @see https://ja.wikipedia.org/wiki/MediaWiki:Gadget-MarkBLocked.js – Loader module
@@ -24,6 +24,8 @@
 // <nowiki>
 // const MarkBLocked = (() => {
 module.exports = (() => {
+
+const VERSION = '3.3.5';
 
 class MarkBLocked {
 
@@ -149,6 +151,7 @@ class MarkBLocked {
 					}
 				};
 
+				MarkBLocked.initTooltip();
 				mw.hook('wikipage.content').add(hookHandler);
 
 				mbl.handleIpReveals(initializer.userrights, isRCW);
@@ -182,7 +185,7 @@ class MarkBLocked {
 		return {
 			ajax: {
 				headers: {
-					'Api-User-Agent': 'MarkBLocked-core/3.3.4 (https://ja.wikipedia.org/wiki/MediaWiki:Gadget-MarkBLocked-core.js)',
+					'Api-User-Agent': `MarkBLocked-core/${VERSION} (https://ja.wikipedia.org/wiki/MediaWiki:Gadget-MarkBLocked-core.js)`,
 				},
 			},
 			parameters: {
@@ -910,14 +913,8 @@ class MarkBLocked {
 						$el.removeClass(mblClasses.map((el) => el.trim()).join(' '));
 					}
 
-					// Destroy tooltip if present
-					if (this.dataset.mblTooltip) {
-						try {
-							$el.tooltip('destroy');
-						} catch (e) {
-							console.warn('Tooltip destroy failed:', e);
-						}
-					}
+					// Remove tooltip text; the delegated tooltip widget no longer matches this link
+					delete this.dataset.mblTooltip;
 				});
 			} else {
 				icon = 'unLock';
@@ -1590,28 +1587,39 @@ class MarkBLocked {
 	 * @private
 	 */
 	static addTooltip(anchor, text) {
-		if (typeof anchor.dataset.mblTooltip === 'string') {
-			anchor.dataset.mblTooltip += '\n' + text;
-		} else {
-			$(anchor)
-				.attr('data-mbl-tooltip', text)
-				.tooltip({
-					tooltipClass: 'mbl-tooltip',
-					items: '[data-mbl-tooltip]',
-					content: /** @this {HTMLAnchorElement} */ function () {
-						const tt = this.dataset.mblTooltip;
-						if (tt) {
-							return $('<ul>').append(
-								tt.split('\n').map((line) => $('<li>').text(line))
-							);
-						}
-					},
-					position: {
-						my: 'left bottom',
-						at: 'left top',
-					},
-				});
-		}
+		const current = anchor.dataset.mblTooltip;
+		anchor.dataset.mblTooltip = current ? current + '\n' + text : text;
+	}
+
+	/**
+	 * Initializes a single delegated tooltip widget for all marked user links.
+	 *
+	 * The widget is a subclass of `$.ui.tooltip` registered under its own name, so that its instance
+	 * does not collide with any `.tooltip()` instance that other scripts may create on `<body>`.
+	 *
+	 * @returns {void}
+	 * @private
+	 * @requires jquery.ui
+	 */
+	static initTooltip() {
+		$.widget('mbl.mblTooltip', $.ui.tooltip, {});
+		/** @type {JQuery & { mblTooltip(options: JQueryUI.TooltipOptions): JQuery }} */
+		($(document.body)).mblTooltip({
+			tooltipClass: 'mbl-tooltip',
+			items: '.mbl-userlink[data-mbl-tooltip]',
+			content: /** @this {HTMLAnchorElement} */ function () {
+				const tt = this.dataset.mblTooltip;
+				if (tt) {
+					return $('<ul>').append(
+						tt.split('\n').map((line) => $('<li>').text(line))
+					);
+				}
+			},
+			position: {
+				my: 'left bottom',
+				at: 'left top',
+			},
+		});
 	}
 
 	/**
