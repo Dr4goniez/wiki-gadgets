@@ -1,7 +1,7 @@
 /**
  * MarkBLocked-core
  * @author [[User:Dragoniez]]
- * @version 3.3.5
+ * @version 3.3.6
  *
  * @see https://ja.wikipedia.org/wiki/MediaWiki:Gadget-MarkBLocked-core.css – Style sheet
  * @see https://ja.wikipedia.org/wiki/MediaWiki:Gadget-MarkBLocked.js – Loader module
@@ -25,7 +25,7 @@
 // const MarkBLocked = (() => {
 module.exports = (() => {
 
-const VERSION = '3.3.5';
+const VERSION = '3.3.6';
 
 class MarkBLocked {
 
@@ -50,6 +50,7 @@ class MarkBLocked {
 			'mediawiki.ForeignApi',
 			'mediawiki.storage',
 			'mediawiki.util',
+			'mediawiki.Title',
 			'jquery.ui',
 		];
 		const isConfigPage = mw.config.get('wgNamespaceNumber') === -1 && /^(markblockedconfig|mblc)$/i.test(mw.config.get('wgTitle'));
@@ -1104,6 +1105,7 @@ class MarkBLocked {
 	 * @returns {LinkObject}
 	 * @private
 	 * @requires mediawiki.util
+	 * @requires mediawiki.Title
 	 */
 	collectLinks($content, isRCW) {
 		// Get all anchors in the content
@@ -1184,9 +1186,9 @@ class MarkBLocked {
 				console.log('MarkBLocked: Unprocessable username: ' + username);
 				return;
 			} else {
-				if (!/^[\u10A0-\u10FF]/.test(username)) { // ucFirst, except for Georgean letters
-					username = username.charAt(0).toUpperCase() + username.slice(1);
-				}
+				// Destructure by code point so that a surrogate pair isn't split
+				const [first] = username;
+				username = mw.Title.phpCharToUpper(first) + username.slice(first.length);
 				key = 'users';
 			}
 			ret[key].add(username);
