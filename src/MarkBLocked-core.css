@@ -33,8 +33,14 @@
 	border-radius: 0;
 	color: var(--color-base, #202122);
 	box-shadow: 0 3px 8px rgba(50, 50, 50, 0.35);
-	font-size: 11px;
+	font-size: 12px;
 	padding: 4px;
+	max-width: 40% !important;
+	width: auto !important;
+	overflow-wrap: anywhere;
+}
+.mbl-tooltip ul {
+	margin-top: 0;
 }
 
 /**
@@ -67,21 +73,20 @@ body a.mbl-blocked-partial {
 }
 
 /**
- * Classes for globally (b)locked users. The classes for global block can
- * overlap with the class for global lock.
+ * Classes for globally (b)locked users. These classes are mutually exclusive.
  */
 body a.mbl-globally-locked {
 	opacity: 0.6;
 	border-bottom-color: red;
 	border-bottom-style: double;
 }
-body a.mbl-globally-blocked-indef:not(.mbl-globally-locked) {
+body a.mbl-globally-blocked-indef {
 	opacity: 0.6;
 	border-bottom-width: 2px;
 	border-bottom-color: red;
 	border-bottom-style: dashed;
 }
-body a.mbl-globally-blocked-temp:not(.mbl-globally-locked) {
+body a.mbl-globally-blocked-temp {
 	border-bottom-width: 2px;
 	border-bottom-color: red;
 	border-bottom-style: dashed;
@@ -91,14 +96,14 @@ body a.mbl-globally-blocked-temp:not(.mbl-globally-locked) {
 @media screen {
 	html.skin-theme-clientpref-night body a.mbl-blocked-indef,
 	html.skin-theme-clientpref-night body a.mbl-globally-locked,
-	html.skin-theme-clientpref-night body a.mbl-globally-blocked-indef:not(.mbl-globally-locked) {
+	html.skin-theme-clientpref-night body a.mbl-globally-blocked-indef {
 		opacity: 0.8;
 	}
 }
 @media screen and (prefers-color-scheme: dark) {
 	html.skin-theme-clientpref-os body a.mbl-blocked-indef,
 	html.skin-theme-clientpref-os body a.mbl-globally-locked,
-	html.skin-theme-clientpref-os body a.mbl-globally-blocked-indef:not(.mbl-globally-locked) {
+	html.skin-theme-clientpref-os body a.mbl-globally-blocked-indef {
 		opacity: 0.8;
 	}
 }

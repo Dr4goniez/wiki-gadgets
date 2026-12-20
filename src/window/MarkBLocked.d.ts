@@ -49,6 +49,22 @@ export interface ConstructorConfig {
 	lang?: string;
 }
 
+export interface MediaWikiMessages {
+	and: string;
+	'word-separator': string;
+	'comma-separator': string;
+	blanknamespace: string;
+	'logentry-partialblock-block-page': string;
+	'logentry-partialblock-block-ns': string;
+	'logentry-partialblock-block-action': string;
+	'logentry-partialblock-block-createpage-ns': string;
+
+	// 'ipb-action-create': string;
+	// 'ipb-action-move': string;
+	// 'ipb-action-thanks': string;
+	// 'ipb-action-upload': string;
+}
+
 export interface Messages {
 	'config-notify-notloaded': string;
 	'config-label-heading': string;
@@ -71,17 +87,34 @@ export interface Messages {
 	'toggle-title-disabled': string;
 	'toggle-notify-enabled': string;
 	'toggle-notify-disabled': string;
-	'title-domain-local': string;
-	'title-domain-global': string;
-	'title-expiry-indefinite': string;
-	/** `$1`: Expiration timestamp */
-	'title-expiry-temporary': string;
-	/** `$1`: Domain, `$2`: Expiry, `$3`: Blocking admin, `$4`: Reason */
-	'title-blocked': string;
-	/** `$1`: Domain, `$2`: CIDR range, `$3`: Expiry, `$4`: Blocking admin, `$5`: Reason */
-	'title-rangeblocked': string;
-	/** `$1`: Locking steward, `$2`: "Since" timestamp, `$3`: Reason */
-	'title-locked': string;
+	'tooltip-expiry-indefinite': string;
+	'tooltip-expiry-temporary': string;
+	'tooltip-timeago': string;
+	'tooltip-timeago-now': string;
+	'tooltip-duration-pair': string;
+	'tooltip-duration-years': string;
+	'tooltip-duration-months': string;
+	'tooltip-duration-days': string;
+	'tooltip-duration-hours': string;
+	'tooltip-duration-minutes': string;
+	'tooltip-duration-seconds': string;
+	'tooltip-usernamehidden': string;
+	'tooltip-reasonhidden': string;
+	'tooltip-nonediting-actions': string;
+	'tooltip-restrictions-unknown': string;
+	'tooltip-local-direct-blocked-sitewide': string;
+	'tooltip-local-direct-blocked-partial': string;
+	'tooltip-local-range-blocked-sitewide': string;
+	'tooltip-local-range-blocked-partial': string;
+	'tooltip-global-direct-blocked': string;
+	'tooltip-global-range-blocked': string;
+	'tooltip-global-locked': string;
+	'tooltip-global-locked-nodetails': string;
+}
+
+export interface DateFormatters {
+	/** Formats a date in the user's preferred time zone. */
+	absolute: (date: Date) => string;
 }
 
 declare global {
@@ -91,20 +124,11 @@ declare global {
 }
 
 export interface Initializer {
+	actionrestrictions: string[];
 	specialpagealiases: SpecialPageAliases;
 	userrights: Set<string>;
 	userrights_meta: Set<string>;
 }
-
-interface CachedInitializer {
-	specialpagealiases: SpecialPageAliases;
-	userrights: string[];
-	userrights_meta: string[];
-}
-
-export type CacheValidator = {
-	[K in keyof CachedInitializer]: (value: CachedInitializer[K] | null | false) => value is CachedInitializer[K];
-};
 
 export interface SpecialPageAliases {
 	Contributions?: string[];
@@ -136,16 +160,107 @@ export interface LinkRegex {
 }
 
 export interface ApiResponse {
+	paraminfo?: ApiResponseParaminfo;
 	query?: ApiResponseQuery;
 }
 
+interface ApiResponseParaminfo {
+	helpformat: string;
+	modules: ApiResponseParaminfoModules[];
+}
+
+/** @see ApiBase::getHelpFlags */
+type ApiResponseHelpFlags =
+	| 'deprecated'
+	| 'internal'
+	| 'readrights'
+	| 'writerights'
+	| 'mustbeposted';
+
+type ApiResponseParaminfoModulesHelpmessages<K extends string> = {
+	[P in K]:
+		| string
+		| {
+			// helpformat=raw
+			key: string;
+			params: string[];
+			forvalue?: string;
+		};
+};
+
+interface ApiResponseParaminfoModules extends
+	Partial<Record<ApiResponseHelpFlags, true>>,
+	ApiResponseParaminfoModulesHelpmessages<'description'>
+{
+	name: string;
+	classname: string;
+	path: string;
+	group?: string;
+	prefix: string;
+	source?: string;
+	sourcename?: string;
+	licensetag?: string;
+	licenselink?: string;
+	helpurls: string[];
+	examples?: Partial<ApiResponseParaminfoModulesHelpmessages<'description'>> & {
+		query: string;
+	};
+	parameters: ApiResponseParaminfoModulesParameters[];
+	templatedparameters: ApiResponseParaminfoModulesParameters[];
+}
+
+interface ApiResponseParaminfoModulesParameters extends
+	Partial<ApiResponseParaminfoModulesHelpmessages<'description'>>
+{
+	index: number;
+	name: string;
+	// <- templatevars
+	// Delegated to ParamValidator::getParamInfo
+	type: string | string[];
+	required: boolean;
+	deprecated?: true;
+	sensitive?: true;
+	default?: unknown;
+	multi: boolean;
+	lowlimit?: number;
+	highlimit?: number;
+	limit?: number;
+	allowsduplicates?: true;
+	allspecifier?: string;
+	[key: string]: unknown; // TypeDef::getParamInfo (can be articulated)
+	// -- ParamValidator::getParamInfo end --
+	tokentype?: string;
+	// <- info
+}
+
 interface ApiResponseQuery {
+	allmessages?: ApiResponseQueryMetaAllmessages[];
+	namespaces?: Record<string, ApiResponseQueryMetaNamespaces>;
 	userinfo?: ApiResponseQueryUserinfo;
 	specialpagealiases?: ApiResponseQuerySpecialpagealiases[];
 	blocks?: ApiResponseQueryListBlocks[];
 	globalblocks?: ApiResponseQueryListGlobalblocks[];
 	globalusers?: ApiResponseQueryListGlobalusers[];
 	logevents?: ApiResponseQueryListLogevents[];
+}
+
+interface ApiResponseQueryMetaAllmessages {
+	name: string;
+	normalizedname: string;
+	missing?: true;
+	content?: string; // Missing if "missing" is true
+}
+
+interface ApiResponseQueryMetaNamespaces {
+	id: number;
+	case: 'first-letter' | 'case-sensitive';
+	name: string;
+	subpages: boolean;
+	canonical?: string;
+	content: boolean;
+	nonincludable: boolean;
+	namespaceprotection?: string;
+	defaultcontentmodel?: string;
 }
 
 interface ApiResponseQueryUserinfo {
@@ -160,18 +275,81 @@ interface ApiResponseQuerySpecialpagealiases {
 }
 
 export interface ApiResponseQueryListBlocks {
+	// bkprop=id
+	// id: number;
+	// bkprop=user
+	/** Note: Missing for autoblocks */
 	user: string;
+	// bkprop=userid
+	// userid: number;
+	// bkprop=by
 	by: string;
+	// bkprop=byid
+	// byid: number;
+	// bkprop=timestamp
+	timestamp: string;
+	// bkprop=expiry
 	expiry: string;
+	'duration-l10n': string;
+	// bkprop=reason
 	reason: string;
+	// bkprop=parsedreason
+	// parsedreason: string;
+	// bkprop=flags
+	automatic: boolean;
+	anononly: boolean;
+	nocreate: boolean;
+	autoblock: boolean;
+	noemail: boolean;
+	hidden: boolean;
+	/** Since MW 1.47 */
+	'block-hidden'?: boolean;
+	/** Since MW 1.48 */
+	deferred?: boolean;
+	allowusertalk: boolean;
 	partial: boolean;
+	// bkprop=restrictions
+	restrictions: never[] | ApiResponseQueryListBlocksRestrictions;
+}
+
+export interface ApiResponseQueryListBlocksRestrictions {
+	pages?: ApiResponseQueryListBlocksPages[];
+	namespaces?: number[];
+	actions?: string[];
+	createpagenamespaces?: number[];
+}
+
+interface ApiResponseQueryListBlocksPages {
+	id: number;
+	ns: number;
+	title: string;
 }
 
 export interface ApiResponseQueryListGlobalblocks {
+	// bgprop=id
+	// id: string;
+	// bgprop=target
 	target: string;
+	anononly: boolean;
+	'account-creation-disabled': boolean;
+	'block-email': boolean;
+	'autoblocking-enabled': boolean;
+	automatic: boolean;
+	// bgprop=by
 	by: string;
+	bywiki: string;
+	// bgprop=timestamp
+	timestamp: string;
+	// bgprop=expiry
 	expiry: string;
+	// bgprop=reason
 	reason: string;
+	// bgprop=range
+	// rangestart: string;
+	// rangeend: string;
+	// bgprop=localstatus
+	/** Since MW 1.48 */
+	localstatus?: 'enabled' | 'disabled';
 }
 
 interface ApiResponseQueryListGlobalusers {
@@ -185,7 +363,7 @@ interface ApiResponseQueryListGlobalusers {
 	locklogid?: number;
 }
 
-interface ApiResponseQueryListLogevents {
+export interface ApiResponseQueryListLogevents {
 	logid: number;
 
 	actionhidden?: true;

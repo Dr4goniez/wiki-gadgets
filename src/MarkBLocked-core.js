@@ -1,7 +1,8 @@
 /**
  * MarkBLocked-core
+ *
  * @author [[User:Dragoniez]]
- * @version 3.3.7
+ * @version 3.4.0
  *
  * @see https://ja.wikipedia.org/wiki/MediaWiki:Gadget-MarkBLocked-core.css – Style sheet
  * @see https://ja.wikipedia.org/wiki/MediaWiki:Gadget-MarkBLocked.js – Loader module
@@ -25,7 +26,11 @@
 // const MarkBLocked = (() => {
 module.exports = (() => {
 
-const VERSION = '3.3.7';
+const VERSION = '3.4.0';
+
+const wgNamespaceNumber = mw.config.get('wgNamespaceNumber');
+const wgCanonicalSpecialPageName = mw.config.get('wgCanonicalSpecialPageName') || '';
+const isCentralWiki = mw.config.get('wgWikiID') === 'metawiki';
 
 class MarkBLocked {
 
@@ -33,28 +38,38 @@ class MarkBLocked {
 	 * Initializes `MarkBLocked`.
 	 *
 	 * @param {ConstructorConfig} [cfg]
-	 * @returns {JQuery.Promise<MarkBLocked>}
+	 * @returns {JQuery.Promise<?MarkBLocked>}
 	 */
 	static init(cfg = {}) {
-		// Disallow a second run
-		if (window.MarkBLockedLoaded) {
-			throw new Error('MarkBLocked is loaded from multiple sources');
-		} else {
-			window.MarkBLockedLoaded = true;
+		// Require the user to be registered
+		const wgUserId = mw.config.get('wgUserId');
+		if (wgUserId === null || mw.config.get('wgUserIsTemp')) {
+			console.warn('MarkBLocked: Only registered users may use MarkBLocked.');
+			return $.Deferred().resolve(null).promise();
 		}
 
+		// Disallow a second run
+		if (window.MarkBLockedLoaded) {
+			console.error('MarkBLocked: MarkBLocked is loaded from multiple sources.');
+			return $.Deferred().resolve(null).promise();
+		}
+		window.MarkBLockedLoaded = true;
+
 		// Wait for dependent modules to get ready
+		const isConfigPage = wgNamespaceNumber === -1 && /^(markblockedconfig|mblc)$/i.test(mw.config.get('wgTitle'));
+		const isRCW = ['Recentchanges', 'Recentchangeslinked', 'Watchlist'].includes(wgCanonicalSpecialPageName);
 		const modules = [
 			'mediawiki.user',
 			'mediawiki.api',
-			'mediawiki.ForeignApi',
 			'mediawiki.storage',
 			'mediawiki.util',
 			'mediawiki.Title',
+			'mediawiki.jqueryMsg',
 			'jquery.ui',
 		];
-		const isConfigPage = mw.config.get('wgNamespaceNumber') === -1 && /^(markblockedconfig|mblc)$/i.test(mw.config.get('wgTitle'));
-		const isRCW = ['Recentchanges', 'Recentchangeslinked', 'Watchlist'].includes(mw.config.get('wgCanonicalSpecialPageName') || '');
+		if (!isCentralWiki) {
+			modules.push('mediawiki.ForeignApi');
+		}
 		if (isConfigPage || isRCW) {
 			modules.push(
 				'oojs-ui',
@@ -64,39 +79,24 @@ class MarkBLocked {
 
 		return mw.loader.using(modules).then(() => {
 			MarkBLocked.api = new mw.Api(this.getApiOptions());
-			MarkBLocked.metaApi = isMetaWiki()
+			MarkBLocked.metaApi = isCentralWiki
 				? MarkBLocked.api
 				: new mw.ForeignApi('https://meta.wikimedia.org/w/api.php', this.getApiOptions());
 
-			// For backwards compatibility, clear old config if any
-			/** @type {JQuery.Promise<void>} */
-			const backwards = (() => {
-				const oldOptionKey = 'userjs-gmbl-preferences';
-				/** @type {?string} */
-				const oldCfgStr = mw.user.options.get(oldOptionKey);
-				if (
-					oldCfgStr &&
-					(cfg.optionKey === undefined || cfg.optionKey === this.defaultOptionKey) &&
-					!mw.user.options.get(this.defaultOptionKey)
-				) {
-					const options = {
-						[oldOptionKey]: null,
-						[this.defaultOptionKey]: oldCfgStr,
-					};
-					return this.api.saveOptions(options).then(() => {
-						mw.user.options.set(options);
-					});
-				} else {
-					return $.Deferred().resolve().promise();
-				}
-			})();
-
 			// Entry point
 			return $.when(
-				this.getInitializer(),
-				backwards,
-				$.ready
+				MarkBLocked.getInitializer(wgUserId),
+				MarkBLocked.migrateConfig(cfg)
 			);
+		}).then((initializer) => {
+			return $.when(
+				// Missing messages only affect how partial block restrictions are described,
+				// so don't let a failure here stop the markup altogether
+				I18n.init(cfg, initializer.actionrestrictions).catch((code, info) => {
+					console.warn('MarkBLocked: Failed to load some messages:', code, info);
+				}),
+				$.ready
+			).then(() => initializer);
 		}).then((initializer) => {
 			const mbl = new MarkBLocked(cfg, initializer);
 
@@ -130,7 +130,7 @@ class MarkBLocked {
 						// marked with `.mbl-userlink`, so duplicate processing is safely avoided.
 						mbl.abort();
 					}
-					mbl.markup($content, isRCW);
+					mbl.markup($content, isRCW).catch(console.error);
 				};
 
 				/**
@@ -152,7 +152,7 @@ class MarkBLocked {
 					}
 				};
 
-				MarkBLocked.initTooltip();
+				LinkMarker.initTooltip();
 				mw.hook('wikipage.content').add(hookHandler);
 
 				mbl.handleIpReveals(initializer.userrights, isRCW);
@@ -164,6 +164,9 @@ class MarkBLocked {
 			}
 
 			return mbl;
+		}).catch((...err) => {
+			console.error(err);
+			return null;
 		});
 	}
 
@@ -198,24 +201,75 @@ class MarkBLocked {
 	}
 
 	/**
+	 * Migrates the config saved under the legacy option key to the default option key, if applicable.
+	 *
+	 * The migration is skipped when a custom option key is in use, in which case the legacy config
+	 * is left untouched.
+	 *
+	 * @param {ConstructorConfig} cfg
+	 * @returns {JQuery.Promise<void>}
+	 * @private
+	 */
+	static migrateConfig(cfg) {
+		const oldOptionKey = 'userjs-gmbl-preferences';
+		/** @type {?string} */
+		const oldCfgStr = mw.user.options.get(oldOptionKey);
+		if (
+			!oldCfgStr ||
+			(cfg.optionKey !== undefined && cfg.optionKey !== MarkBLocked.DEFAULT_OPTION_KEY) ||
+			mw.user.options.get(MarkBLocked.DEFAULT_OPTION_KEY)
+		) {
+			return $.Deferred().resolve().promise();
+		}
+
+		const options = {
+			[oldOptionKey]: null,
+			[MarkBLocked.DEFAULT_OPTION_KEY]: oldCfgStr,
+		};
+		return MarkBLocked.api.saveOptions(options).then(() => {
+			mw.user.options.set(options);
+		}).catch((code, err) => {
+			console.warn('MarkBLocked: Failed to migrate the legacy config:', code, err);
+		});
+	}
+
+	/**
 	 * Loads initial user and site metadata from cache or via MediaWiki API.
 	 *
 	 * Attempts to retrieve cached initializer values from `mw.storage`.
 	 * If any are missing or invalid, it makes an API request to fetch the data.
+	 * If a request fails, safe defaults are used for the missing data instead, so the returned promise
+	 * never rejects.
 	 *
+	 * @param {number} userId The context user's ID.
 	 * @returns {JQuery.Promise<Initializer>} A promise that resolves to the initializer object.
 	 * @private
 	 */
-	static getInitializer() {
-		const storageKeyPrefix = 'MarkBLocked-';
-		const onMeta = isMetaWiki();
-
-		/** @type {Initializer} */
-		const initializer = {
-			specialpagealiases: Object.create(null),
-			userrights: new Set(),
-			userrights_meta: new Set(),
+	static getInitializer(userId) {
+		const prefix = MarkBLocked.STORAGE_KEY_PREFIX;
+		/**
+		 * @type {Record<keyof Initializer, string>}
+		 */
+		const storageKeys = {
+			actionrestrictions: prefix + 'actionrestrictions',
+			specialpagealiases: prefix + 'specialpagealiases',
+			userrights: prefix + 'userrights-' + userId,
+			userrights_meta: prefix + 'userrights_meta-' + userId,
 		};
+		/**
+		 * @type {Partial<Initializer>}
+		 */
+		const initializer = {
+			actionrestrictions: undefined,
+			specialpagealiases: undefined,
+			userrights: undefined,
+			userrights_meta: undefined,
+		};
+
+		let needsActionRestrictions = false;
+		let needsSiteInfo = false;
+		let needsUserRights = false;
+		let needsMetaUserRights = false;
 
 		/** @type {Set<keyof SpecialPageAliases>} */
 		const canonicalSpecialPageNames = new Set([
@@ -225,67 +279,83 @@ class MarkBLocked {
 			'CentralAuth',
 		]);
 
-		/**
-		 * Cache validators for each initializer key.
-		 *
-		 * @type {CacheValidator}
-		 */
-		const cacheValidator = {
-			// @ts-expect-error - Return type inferred as boolean instead of type guard
-			specialpagealiases: (cache) => {
-				if (!cache || typeof cache !== 'object') {
-					return false;
-				}
-				for (const key of typedKeys(cache)) {
-					if (
-						!canonicalSpecialPageNames.has(key) ||
-						!isStringArray(cache[key])
-					) {
-						return false;
-					}
-				}
-				return true;
-			},
-			userrights: isStringArray,
-			userrights_meta: isStringArray,
-		};
-
-		let needsSiteInfo = false;
-		let needsUserRights = false;
-		let needsMetaUserRights = false;
-
-		// Attempt to load values from localStorage
-		for (const key of typedKeys(initializer)) {
-			const cache = mw.storage.getObject(storageKeyPrefix + key);
-
-			switch (key) {
-				case 'specialpagealiases':
-					if (cacheValidator[key](cache)) {
-						initializer[key] = cache;
-					} else {
-						needsSiteInfo = true;
-					}
-					break;
-				case 'userrights':
-				case 'userrights_meta':
-					if (cacheValidator[key](cache)) {
-						initializer[key] = new Set(cache);
-					} else if (key === 'userrights') {
-						needsUserRights = true;
-					} else {
-						needsMetaUserRights = true;
-					}
-			}
+		/** @type {string[]|false|null} */
+		const cachedActions = mw.storage.getObject(storageKeys.actionrestrictions);
+		if (isStringArray(cachedActions)) {
+			initializer.actionrestrictions = cachedActions;
+		} else {
+			needsActionRestrictions = true;
 		}
 
-		// On Meta-Wiki, both rights sets are identical
-		if (onMeta && initializer.userrights.size && !initializer.userrights_meta.size) {
+		/** @type {Initializer['specialpagealiases']|false|null} */
+		const cachedSPAliases = mw.storage.getObject(storageKeys.specialpagealiases);
+		if (
+			cachedSPAliases && $.isPlainObject(cachedSPAliases) &&
+			typedKeys(cachedSPAliases).every((key) => (
+				canonicalSpecialPageNames.has(key) && isStringArray(cachedSPAliases[key])
+			))
+		) {
+			initializer.specialpagealiases = cachedSPAliases;
+		} else {
+			needsSiteInfo = true;
+		}
+
+		/** @type {string[]|false|null} */
+		const cachedRights = mw.storage.getObject(storageKeys.userrights);
+		if (isStringArray(cachedRights)) {
+			initializer.userrights = new Set(cachedRights);
+		} else {
+			needsUserRights = true;
+		}
+
+		/** @type {string[]|false|null} */
+		const cachedRightsMeta = mw.storage.getObject(storageKeys.userrights_meta);
+		if (isStringArray(cachedRightsMeta)) {
+			initializer.userrights_meta = new Set(cachedRightsMeta);
+		} else {
+			needsMetaUserRights = true;
+		}
+
+		// On the central wiki, both permission sets are identical
+		if (isCentralWiki && needsMetaUserRights && initializer.userrights) {
 			initializer.userrights_meta = new Set(initializer.userrights);
 			needsMetaUserRights = false;
 		}
 
 		/** @type {JQuery.Promise<void>[]} */
 		const requests = [];
+		/**
+		 * Logs a failed request without rejecting, so that the other requests can still complete.
+		 *
+		 * @param {string} code
+		 * @param {unknown} err
+		 */
+		const logFailure = (code, err) => {
+			console.warn('MarkBLocked: Failed to fetch initialization data:', code, err);
+		};
+
+		if (needsActionRestrictions) {
+			requests.push(
+				this.api.get({
+					action: 'paraminfo',
+					modules: 'block',
+				}).then(/** @param {ApiResponse} res */ (res) => {
+					const mod = res && res.paraminfo && res.paraminfo.modules && res.paraminfo.modules[0];
+					if (!mod || mod.name !== 'block') {
+						return;
+					}
+
+					for (const { name, type } of mod.parameters) {
+						if (name === 'actionrestrictions' && Array.isArray(type)) {
+							const actions = type;
+							mw.storage.setObject(storageKeys.actionrestrictions, actions, daysInSeconds(7));
+							initializer.actionrestrictions = actions;
+							break;
+						}
+					}
+				}).catch(logFailure)
+			);
+		}
 
 		if (needsSiteInfo || needsUserRights) {
 			/**
@@ -316,7 +386,7 @@ class MarkBLocked {
 
 					const specialpagealiases = query.specialpagealiases;
 					if (specialpagealiases) {
-						const data = initializer.specialpagealiases;
+						const data = Object.create(null);
 
 						specialpagealiases.forEach(({ realname, aliases }) => {
 							const name = /** @type {keyof SpecialPageAliases} */ (realname);
@@ -325,74 +395,82 @@ class MarkBLocked {
 							}
 						});
 
+						initializer.specialpagealiases = data;
 						mw.storage.set(
-							`${storageKeyPrefix}specialpagealiases`,
+							storageKeys.specialpagealiases,
 							JSON.stringify(data),
 							daysInSeconds(3)
 						);
 					}
 
-					const userrights = query.userinfo && query.userinfo.rights;
+					let userrights = query.userinfo && query.userinfo.rights;
 					if (userrights) {
+						userrights = userrights.filter((r) => MarkBLocked.USED_PERMISSIONS.has(r));
 						initializer.userrights = new Set(userrights);
 
 						mw.storage.set(
-							`${storageKeyPrefix}userrights`,
+							storageKeys.userrights,
 							JSON.stringify(userrights),
 							daysInSeconds(1)
 						);
 
-						// On Meta-Wiki, local and Meta rights are identical
-						if (onMeta) {
+						if (isCentralWiki) {
 							initializer.userrights_meta = new Set(userrights);
-
-							mw.storage.set(
-								`${storageKeyPrefix}userrights_meta`,
-								JSON.stringify(userrights),
-								daysInSeconds(1)
-							);
 						}
 					}
-				}).catch((_, err) => {
-					console.error(err);
-				})
+				}).catch(logFailure)
 			);
 		}
 
-		if (needsMetaUserRights && !onMeta) {
+		if (needsMetaUserRights && !isCentralWiki) {
 			requests.push(
 				this.metaApi.get({
 					meta: 'userinfo',
 					uiprop: 'rights',
 				}).then(/** @param {ApiResponse} res */ ({ query }) => {
-					const userrights = query && query.userinfo && query.userinfo.rights;
+					let userrights = query && query.userinfo && query.userinfo.rights;
 
 					if (userrights) {
+						userrights = userrights.filter((r) => MarkBLocked.USED_PERMISSIONS.has(r));
 						initializer.userrights_meta = new Set(userrights);
 
 						mw.storage.set(
-							`${storageKeyPrefix}userrights_meta`,
+							storageKeys.userrights_meta,
 							JSON.stringify(userrights),
 							daysInSeconds(1)
 						);
 					}
-				}).catch((_, err) => {
-					console.error(err);
-				})
+				}).catch(logFailure)
 			);
 		}
 
+		/**
+		 * Fills in safe defaults for any data that couldn't be retrieved. These defaults are not cached,
+		 * so the retrieval is retried on the next page load.
+		 *
+		 * @returns {Initializer}
+		 */
+		const withDefaults = () => {
+			const missing = typedKeys(initializer).filter((key) => initializer[key] === undefined);
+			if (missing.length) {
+				console.warn('MarkBLocked: Falling back to defaults for: ' + missing.join(', '));
+			}
+			return {
+				// Partial block restrictions on actions will be described generically
+				actionrestrictions: initializer.actionrestrictions || [],
+				// The constructor fills in hardcoded aliases for an empty object
+				specialpagealiases: initializer.specialpagealiases || {},
+				// Without "apihighlimits", the lower API limits are used
+				userrights: initializer.userrights || new Set(),
+				userrights_meta: initializer.userrights_meta || new Set(),
+			};
+		};
+
 		if (!requests.length) {
-			return $.Deferred().resolve(initializer).promise();
+			return $.Deferred().resolve(withDefaults()).promise();
 		}
 
-		return $.when(...requests).then(
-			() => initializer,
-			(_, err) => {
-				console.warn('Failed to get user/site information:', err);
-				return initializer;
-			}
-		);
+		return $.when(...requests).then(withDefaults);
 	}
 
 	/**
@@ -503,7 +581,7 @@ class MarkBLocked {
 		 * @readonly
 		 * @private
 		 */
-		this.optionKey = cfg.optionKey || MarkBLocked.defaultOptionKey;
+		this.optionKey = cfg.optionKey || MarkBLocked.DEFAULT_OPTION_KEY;
 		/**
 		 * @type {UserOptions}
 		 * @readonly
@@ -556,30 +634,6 @@ class MarkBLocked {
 		 */
 		this.globalize = !!cfg.globalize;
 		console.log('MarkBLocked globalization: ' + this.globalize);
-
-		// Language options
-		if ($.isPlainObject(cfg.i18n)) {
-			Object.assign(MarkBLocked.i18n, cfg.i18n);
-		}
-		/**
-		 * @type {Messages}
-		 * @readonly
-		 * @private
-		 */
-		this.msg = (() => {
-			let langCode = 'en';
-			if (cfg.lang !== undefined) {
-				cfg.lang = String(cfg.lang);
-			}
-			if (cfg.lang) {
-				if (cfg.lang in MarkBLocked.i18n) {
-					langCode = cfg.lang;
-				} else {
-					console.error(`MarkBLocked does not have "${cfg.lang}" language support for its interface.`);
-				}
-			}
-			return MarkBLocked.i18n[langCode];
-		})();
 
 		/**
 		 * @type {LinkRegex}
@@ -649,12 +703,26 @@ class MarkBLocked {
 		};
 
 		/**
+		 * @type {LinkMarker}
+		 * @readonly
+		 * @private
+		 */
+		this.linkMarker = new LinkMarker();
+
+		/**
 		 * Whether markup is currently enabled. Temporarily turned off via the toggle button on RCW.
 		 *
 		 * @type {boolean}
 		 * @private
 		 */
 		this.enabled = true;
+	}
+
+	/**
+	 * @type {typeof I18n.newFromKey}
+	 */
+	msg(key, ...parameters) {
+		return I18n.newFromKey(key, ...parameters);
 	}
 
 	/**
@@ -674,10 +742,10 @@ class MarkBLocked {
 		const heading = document.querySelector('.mw-first-heading');
 		const content = document.querySelector('.mw-body-content');
 		if (!(heading instanceof HTMLElement) || !(content instanceof HTMLElement)) {
-			mw.notify(this.getMessage('config-notify-notloaded'));
+			mw.notify(this.msg('config-notify-notloaded').plain());
 			return;
 		}
-		heading.textContent = this.getMessage('config-label-heading');
+		heading.textContent = this.msg('config-label-heading').plain();
 
 		// Transparent overlay of the container used to make elements in it unclickable
 		const $overlay = $('<div>');
@@ -687,10 +755,10 @@ class MarkBLocked {
 			selected: this.options.genportlet,
 		});
 		const fsGeneral = new OO.ui.FieldsetLayout({
-			label: this.getMessage('config-label-fsgeneral'),
+			label: this.msg('config-label-fsgeneral').plain(),
 			items: [
 				new OO.ui.FieldLayout(genportlet, {
-					label: this.getMessage('config-label-genportlet'),
+					label: this.msg('config-label-genportlet').plain(),
 					align: 'inline',
 				}),
 			],
@@ -717,40 +785,27 @@ class MarkBLocked {
 				g_rangeblocks.setDisabled(false);
 			}
 		});
-		/**
-		 * @param {keyof Messages} key
-		 * @param {boolean} [empty]
-		 * @returns {JQuery<HTMLSpanElement>}
-		 */
-		const getExclMessage = (key, empty = false) => {
-			return $('<span>').append(
-				$('<b>')
-					.addClass('mblc-exclamation')
-					.text(empty ? '' : '!'),
-				this.getMessage(key)
-			);
-		};
 		const fsMarkup = new OO.ui.FieldsetLayout({
-			label: this.getMessage('config-label-fsmarkup'),
-			help: this.getMessage('config-help-resources'),
+			label: this.msg('config-label-fsmarkup').plain(),
+			help: this.msg('config-help-resources').plain(),
 			helpInline: true,
 			items: [
 				new OO.ui.FieldLayout(rangeblocks, {
-					label: getExclMessage('config-label-rangeblocks'),
+					label: I18n.exclaim('config-label-rangeblocks'),
 					align: 'inline',
 				}),
 				new OO.ui.FieldLayout(g_locks, {
-					label: getExclMessage('config-label-g_locks', true),
+					label: I18n.exclaim('config-label-g_locks', true),
 					align: 'inline',
 				}),
 				new OO.ui.FieldLayout(g_blocks, {
-					label: getExclMessage('config-label-g_blocks', true),
+					label: I18n.exclaim('config-label-g_blocks', true),
 					align: 'inline',
 				}),
 				new OO.ui.FieldLayout(g_rangeblocks, {
-					label: getExclMessage('config-label-g_rangeblocks'),
+					label: I18n.exclaim('config-label-g_rangeblocks'),
 					align: 'inline',
-					help: this.getMessage('config-help-g_rangeblocks'),
+					help: this.msg('config-help-g_rangeblocks').plain(),
 					helpInline: true,
 				}),
 			],
@@ -759,7 +814,7 @@ class MarkBLocked {
 		// Save button
 		const saveButton = new OO.ui.ButtonWidget({
 			id: 'mblc-save',
-			label: this.getMessage('config-label-save'),
+			label: this.msg('config-label-save').plain(),
 			icon: 'bookmarkOutline',
 			flags: ['primary', 'progressive'],
 		}).on('click', () => {
@@ -777,7 +832,7 @@ class MarkBLocked {
 								border: '0',
 								marginRight: '1em',
 							}),
-							document.createTextNode(this.getMessage('config-label-saving'))
+							document.createTextNode(this.msg('config-label-saving').plain())
 					)
 			);
 
@@ -804,11 +859,11 @@ class MarkBLocked {
 				return code;
 			}).then(/** @param {?string} err */ (err) => {
 				if (err) {
-					mw.notify(this.getMessage('config-notify-savefailed') + '(' + err + ')', { type: 'error' });
+					mw.notify(this.msg('config-notify-savefailed').plain() + '(' + err + ')', { type: 'error' });
 				} else {
-					mw.notify(this.getMessage('config-notify-savedone'), { type: 'success' });
+					mw.notify(this.msg('config-notify-savedone').plain(), { type: 'success' });
 				}
-				saveButton.setIcon('bookmarkOutline').setLabel(this.getMessage('config-label-save'));
+				saveButton.setIcon('bookmarkOutline').setLabel(this.msg('config-label-save').plain());
 				$overlay.hide();
 			});
 		});
@@ -833,17 +888,6 @@ class MarkBLocked {
 	}
 
 	/**
-	 * Gets an interface message.
-	 *
-	 * @param {keyof Messages} key
-	 * @returns {string}
-	 * @private
-	 */
-	getMessage(key) {
-		return this.msg[key];
-	}
-
-	/**
 	 * Creates a portlet link to the config page.
 	 *
 	 * @returns {void}
@@ -855,9 +899,9 @@ class MarkBLocked {
 			const portlet = mw.util.addPortletLink(
 				document.getElementById('p-tb') ? 'p-tb' : 'p-personal', // p-tb doesn't exist on minerva
 				mw.util.getUrl('Special:MarkBLockedConfig'),
-				this.getMessage('portlet-text'),
+				this.msg('portlet-text').plain(),
 				'ca-mblc',
-				this.getMessage('portlet-title')
+				this.msg('portlet-title').plain()
 			);
 			if (!portlet) {
 				console.error('Failed to create a portlet link for MarkBLocked.');
@@ -883,7 +927,7 @@ class MarkBLocked {
 	/**
 	 * Creates a button to enable/disable MarkBLocked.
 	 *
-	 * This is for Special:Recentchanges and Special:Watchlist, where {@link markup} is called recursively when
+	 * This is for Special:Recentchanges and Special:Watchlist, where {@link markup} is called repeatedly when
 	 * the page content is updated.
 	 *
 	 * @param {($content: JQuery<HTMLElement>) => void} hookHandler A function to (un)bind to the `wikipage.content` hook.
@@ -892,7 +936,7 @@ class MarkBLocked {
 	 */
 	createToggleButton(hookHandler) {
 		let /** @type {?string} */ selector = null;
-		switch (mw.config.get('wgCanonicalSpecialPageName')) {
+		switch (wgCanonicalSpecialPageName) {
 			case 'Recentchanges':
 				selector = '.mw-rcfilters-ui-cell.mw-rcfilters-ui-rcTopSectionWidget-savedLinks';
 				break;
@@ -911,16 +955,16 @@ class MarkBLocked {
 			label: 'MBL',
 			icon: 'unLock',
 			flags: 'progressive',
-			title: this.getMessage('toggle-title-enabled'),
+			title: this.msg('toggle-title-enabled').plain(),
 		}).on('click', () => {
 			const disable = toggle.getFlags().includes('progressive');
 			this.enabled = !disable;
 			let icon, title, hookToggle, msg;
 			if (disable) {
 				icon = 'lock';
-				title = this.getMessage('toggle-title-disabled');
+				title = this.msg('toggle-title-disabled').plain();
 				hookToggle = mw.hook('wikipage.content').remove;
-				msg = this.getMessage('toggle-notify-disabled');
+				msg = this.msg('toggle-notify-disabled').plain();
 				$('.mbl-userlink').each(function () {
 					const $el = $(this);
 
@@ -935,9 +979,9 @@ class MarkBLocked {
 				});
 			} else {
 				icon = 'unLock';
-				title = this.getMessage('toggle-title-enabled');
+				title = this.msg('toggle-title-enabled').plain();
 				hookToggle = mw.hook('wikipage.content').add;
-				msg = this.getMessage('toggle-notify-enabled');
+				msg = this.msg('toggle-notify-enabled').plain();
 			}
 			toggle
 				.setFlags({ progressive: !disable, destructive: disable })
@@ -959,13 +1003,13 @@ class MarkBLocked {
 	 *
 	 * @param {JQuery<HTMLElement>} $content
 	 * @param {boolean} isRCW
-	 * @returns {JQuery.Promise<void>}
+	 * @returns {Promise<void>}
 	 * @private
 	 * @requires mediawiki.util
 	 * @requires mediawiki.api
 	 * @requires mediawiki.ForeignApi
 	 */
-	markup($content, isRCW) {
+	async markup($content, isRCW) {
 		if (!this.options.g_blocks && this.options.g_rangeblocks) {
 			throw new Error('g_rangeblocks is unexpectedly turned on when g_blocks is turned off.');
 		}
@@ -977,136 +1021,133 @@ class MarkBLocked {
 				$content,
 				links: 0,
 			});
-			return $.Deferred().resolve();
+			return;
 		}
 		const usersArr = [...users];
 		const allUsers = usersArr.concat([...ips], [...temps]);
 
 		// Start markup
-		return $.when(
+		const [blockedUsers, globallyBlockedUsers, globallyLockedUsers] = await Promise.all([
 			this.bulkMarkupBlocks('local', userLinks, allUsers),
 			this.bulkMarkupBlocks('global', userLinks, this.options.g_blocks ? allUsers : []),
-			this.bulkMarkupGlobalLocks(userLinks, this.options.g_locks ? usersArr : [])
-		).then((blockedUsers, globallyBlockedUsers, globallyLockedUsers) => {
-			if (blockedUsers === null || globallyBlockedUsers === null || globallyLockedUsers === null) {
-				// Aborted
-				return;
-			} else {
-				console.log('MarkBLocked', {
-					$content,
-					links: Array.from(userLinks.values()).reduce((sum, arr) => sum + arr.length, 0),
-					user_registered: users.size,
-					user_ip: ips.size,
-					user_temporary: temps.size,
-				});
-			}
+			this.bulkMarkupGlobalLocks(userLinks, this.options.g_locks ? usersArr : []),
+		]);
 
-			// Create a batch array for additional markups
-			/** @type {BatchObject[]} */
-			const batchArray = [];
-			/**
-			 * An array of IP addresses that are not blocked in themselves. Using this array, we will check
-			 * for range blocks affecting the IPs. IPs can have multiple blocks in theory, but we filter
-			 * out those that are CIDR-wise not narrowest. This means that blocked IPs' user links will
-			 * never be assigned more than one CSS class each, among `mbl-blocked-indef`, `mbl-blocked-temp`,
-			 * and `mbl-blocked-partial`.
-			 */
-			let remainingIps;
-			if (this.options.rangeblocks && (remainingIps = filterSet(ips, (ip) => !blockedUsers.has(ip))).size) {
-				remainingIps.forEach((ip) => {
-					batchArray.push({
-						username: ip,
-						params: {
-							list: 'blocks',
-							bkip: ip,
-							bkprop: 'user|by|expiry|reason|flags',
-						},
-						callback: (res) => {
-							// An IP may have multiple blocks
-							const resBlk = (res && res.query && res.query.blocks) || [];
-							const resObj = resBlk.reduce(/** @param {?ApiResponseQueryListBlocks} acc */ (acc, obj, i) => {
-								if (i === 0) {
-									acc = obj; // Just save the object in the first loop
-								} else {
-									// If the IP has multiple blocks, find the narrowest one CIDR-wise
-									let m;
-									const lastRange = acc && (m = acc.user.match(/\/(\d+)$/)) ? parseInt(m[1]) : 128;
-									const thisRange = (m = obj.user.match(/\/(\d+)$/)) !== null ? parseInt(m[1]) : 128;
-									if (thisRange > lastRange) { // e.g., /24 is narrower than /23
-										acc = obj; // Overwrite the previously substituted object
-									}
-								}
-								return acc;
-							}, null);
-							if (resObj) {
-								const { user, by, expiry, reason, partial } = resObj;
-								let clss;
-								const range = (user.match(/\/(\d+)$/) || ['', '??'])[1];
-								// $1: Domain, $2: CIDR range, $3: Expiry, $4: Blocking admin, $5: Reason
-								const titleVars = [this.getMessage('title-domain-local'), range, '', by, reason];
-								if (/^in/.test(expiry)) {
-									clss = partial ? 'mbl-blocked-partial' : 'mbl-blocked-indef';
-									titleVars[2] = this.getMessage('title-expiry-indefinite');
-								} else {
-									clss = partial ? 'mbl-blocked-partial' : 'mbl-blocked-temp';
-									titleVars[2] = this.getMessage('title-expiry-temporary').replace('$1', expiry);
-								}
-								const tooltip = mw.format(this.getMessage('title-rangeblocked'), ...titleVars);
-								MarkBLocked.applyMarkup(userLinks, ip, clss, tooltip);
-							}
-						},
-					});
-				});
-			}
-			if (this.options.g_rangeblocks && (remainingIps = filterSet(ips, (ip) => !globallyBlockedUsers.has(ip))).size) {
-				remainingIps.forEach((ip) => {
-					batchArray.push({
-						username: ip,
-						params: {
-							list: 'globalblocks',
-							bgip: ip,
-							bgprop: 'target|by|expiry|reason',
-						},
-						callback: (res) => {
-							const resGblk = (res && res.query && res.query.globalblocks) || [];
-							const resObj = resGblk.reduce(/** @param {?ApiResponseQueryListGlobalblocks} acc */ (acc, obj, i) => {
-								if (i === 0) {
-									acc = obj;
-								} else {
-									let m;
-									const lastRange = acc && (m = acc.target.match(/\/(\d+)$/)) ? parseInt(m[1]) : 128;
-									const thisRange = (m = obj.target.match(/\/(\d+)$/)) !== null ? parseInt(m[1]) : 128;
-									if (thisRange > lastRange) {
-										acc = obj;
-									}
-								}
-								return acc;
-							}, null);
-							if (resObj) {
-								const { target, by, expiry, reason } = resObj;
-								let clss;
-								const range = (target.match(/\/(\d+)$/) || ['', '??'])[1];
-								// $1: Domain, $2: CIDR range, $3: Expiry, $4: Blocking admin, $5: Reason
-								const titleVars = [this.getMessage('title-domain-global'), range, '', by, reason];
-								if (/^in/.test(expiry)) {
-									clss = 'mbl-globally-blocked-indef';
-									titleVars[2] = this.getMessage('title-expiry-indefinite');
-								} else {
-									clss = 'mbl-globally-blocked-temp';
-									titleVars[2] = this.getMessage('title-expiry-temporary').replace('$1', expiry);
-								}
-								const tooltip = mw.format(this.getMessage('title-rangeblocked'), ...titleVars);
-								MarkBLocked.applyMarkup(userLinks, ip, clss, tooltip);
-							}
-						},
-					});
-				});
-			}
-
-			if (batchArray.length) {
-				return this.batchRequest(batchArray);
-			}
+		if (blockedUsers === null || globallyBlockedUsers === null || globallyLockedUsers === null) {
+			// Aborted
+			return;
+		}
+		console.log('MarkBLocked', {
+			$content,
+			links: Array.from(userLinks.values()).reduce((sum, arr) => sum + arr.length, 0),
+			user_registered: users.size,
+			user_ip: ips.size,
+			user_temporary: temps.size,
 		});
+
+		// Create a batch array for additional markup
+		const rSubnet = /\/(\d+)$/;
+		const /** @type {BatchObject[]} */ batchArray = [];
+
+		if (blockedUsers && this.options.rangeblocks) {
+			const remainingIps = filterSet(ips, (ip) => !blockedUsers.has(ip));
+			remainingIps.forEach((ip) => {
+				batchArray.push({
+					username: ip,
+					params: {
+						list: 'blocks',
+						bkip: ip,
+						bkprop: 'user|by|timestamp|expiry|reason|flags|restrictions',
+					},
+					callback: (res) => {
+						// An IP may have multiple blocks
+						const blocks = (res && res.query && res.query.blocks) || [];
+
+						/** @type {?ApiResponseQueryListBlocks} */
+						let narrowestBlock = null;
+						for (const block of blocks) {
+							if (narrowestBlock === null) {
+								narrowestBlock = block;
+								continue;
+							}
+							let m;
+							const lastRange = (m = narrowestBlock.user.match(rSubnet)) !== null ? parseInt(m[1]) : 128;
+							const thisRange = (m = block.user.match(rSubnet)) !== null ? parseInt(m[1]) : 128;
+							if (thisRange > lastRange) { // e.g., /24 is narrower than /23
+								narrowestBlock = block;
+							}
+						}
+
+						if (narrowestBlock !== null) {
+							const { user, by, expiry, timestamp, reason, partial, restrictions } = narrowestBlock;
+							const markerData = this.linkMarker.createMarkerData({
+								domain: 'local',
+								by,
+								expiry,
+								timestamp,
+								reason,
+								restrictions: LinkMarker.normalizeRestrictions(partial, restrictions),
+								range: (rSubnet.test(user) && mw.util.prettifyIP(user)) || undefined,
+							});
+							LinkMarker.applyMarkup(userLinks, ip, markerData);
+						}
+					},
+				});
+			});
+		}
+		if (globallyBlockedUsers && this.options.g_rangeblocks) {
+			const remainingIps = filterSet(ips, (ip) => !globallyBlockedUsers.has(ip));
+			remainingIps.forEach((ip) => {
+				batchArray.push({
+					username: ip,
+					params: {
+						list: 'globalblocks',
+						bgip: ip,
+						bgprop: 'target|by|timestamp|expiry|reason|localstatus',
+					},
+					callback: (res) => {
+						const globalblocks = (res && res.query && res.query.globalblocks) || [];
+
+						/** @type {?ApiResponseQueryListGlobalblocks} */
+						let narrowestBlock = null;
+						for (const block of globalblocks) {
+							// Skip global blocks that are locally disabled on this wiki
+							if (block.localstatus === 'disabled') {
+								continue;
+							}
+							if (narrowestBlock === null) {
+								narrowestBlock = block;
+								continue;
+							}
+							let m;
+							const lastRange = (m = narrowestBlock.target.match(rSubnet)) !== null ? parseInt(m[1]) : 128;
+							const thisRange = (m = block.target.match(rSubnet)) !== null ? parseInt(m[1]) : 128;
+							if (thisRange > lastRange) {
+								narrowestBlock = block;
+							}
+						}
+
+						if (narrowestBlock !== null) {
+							const { target, by, expiry, timestamp, reason } = narrowestBlock;
+							const markerData = this.linkMarker.createMarkerData({
+								domain: 'global',
+								by,
+								expiry,
+								timestamp,
+								reason,
+								restrictions: undefined,
+								range: (rSubnet.test(target) && mw.util.prettifyIP(target)) || undefined,
+							});
+							LinkMarker.applyMarkup(userLinks, ip, markerData);
+						}
+					},
+				});
+			});
+		}
+
+		if (batchArray.length) {
+			await this.batchRequest(batchArray);
+		}
 	}
 
 	/**
@@ -1127,7 +1168,7 @@ class MarkBLocked {
 		// Get all anchors in the content
 		let $anchors = $content.find('a');
 		const $pNamespaces = $('#p-associated-pages, #p-namespaces, .skin-monobook #ca-nstab-user, .skin-monobook #ca-talk');
-		if ($pNamespaces.length && !$content.find($pNamespaces).length && [2, 3].includes(mw.config.get('wgNamespaceNumber'))) {
+		if ($pNamespaces.length && !$content.find($pNamespaces).length && [2, 3].includes(wgNamespaceNumber)) {
 			$anchors = $anchors.add($pNamespaces.find('a'));
 		}
 		const $contribsTools = $('.mw-special-Contributions, .mw-special-DeletedContributions').find('#mw-content-subtitle');
@@ -1143,7 +1184,9 @@ class MarkBLocked {
 			ips: new Set(),
 			temps: new Set(),
 		};
-		const prIgnore = /(^|\s)(twg?-rollback-\S+|autocomment|cd-commentLink-\S+)($|\s)/;
+		const rExcludedClasses = /(^|\s)(twg?-rollback-\S+|autocomment|cd-commentLink-\S+)($|\s)/;
+		const rTrailingGlobal = /@global$/;
+		const rInvalidUsernameChars = /[/@#<>[\]|{}:]|^(\d{1,3}\.){3}\d{1,3}$/;
 
 		$anchors.each((_, a) => {
 			// Ignore some anchors
@@ -1157,7 +1200,7 @@ class MarkBLocked {
 				// On RCW, such links need to be re-processed for them to be marked up properly
 				(!isRCW && a.classList.contains('mbl-userlink')) ||
 				a.classList.contains('ext-discussiontools-init-timestamplink') ||
-				(pr && prIgnore.test(pr.className)) ||
+				(pr && rExcludedClasses.test(pr.className)) ||
 				(mw.util.getParamValue('action', href) && !mw.util.getParamValue('redlink', href)) ||
 				mw.util.getParamValue('diff', href) ||
 				mw.util.getParamValue('oldid', href)
@@ -1194,15 +1237,15 @@ class MarkBLocked {
 			} else {
 				return;
 			}
-			username = username.replace(/_/g, ' ').replace(/@global$/, '').trim();
+			username = username.replace(/_/g, ' ').replace(rTrailingGlobal, '').trim();
 			let /** @type {keyof Omit<LinkObject, 'userLinks'>} */ key;
 			if (mw.util.isIPAddress(username, true)) {
 				username = mw.util.sanitizeIP(username) || username; // The right operand is never reached
 				key = 'ips';
 			} else if (mw.util.isTemporaryUser(username)) {
 				key = 'temps';
-			} else if (/[/@#<>[\]|{}:]|^(\d{1,3}\.){3}\d{1,3}$/.test(username)) {
-				// Ensure the username doesn't contain characters that can't be used for usernames (do this here or block status query might fail)
+			} else if (rInvalidUsernameChars.test(username)) {
+				// Ensure the username doesn't contain characters that can't be used for usernames (otherwise, the block status query may fail)
 				console.log('MarkBLocked: Unprocessable username: ' + username);
 				return;
 			} else {
@@ -1230,14 +1273,14 @@ class MarkBLocked {
 	 * @param {'local' | 'global'} domain
 	 * @param {UserLinks} userLinks The object containing user link references to be marked.
 	 * @param {string[]} usersArr A list of usernames or IPs to process.
-	 * @returns {JQuery.Promise<?Set<string>>} A promise resolving to the set of usernames/IPs whose links were marked,
-	 * or `null` if the operation was aborted.
+	 * @returns {Promise<Set<string>|false|null>} A set of usernames/IPs whose links were marked,
+	 * `false` if the operation failed, or `null` if the operation was aborted.
 	 * @private
 	 * @requires mediawiki.api
 	 */
-	bulkMarkupBlocks(domain, userLinks, usersArr) {
+	async bulkMarkupBlocks(domain, userLinks, usersArr) {
 		if (!usersArr.length) {
-			return $.Deferred().resolve(new Set()).promise();
+			return new Set();
 		}
 		usersArr = usersArr.slice();
 
@@ -1253,31 +1296,33 @@ class MarkBLocked {
 				throw new Error('Invalid domain: ' + domain);
 		}
 
-		const /** @type {JQuery.Promise<?Set<string>>[]} */ deferreds = [];
+		const /** @type {JQuery.Promise<Set<string>|false|null>[]} */ deferreds = [];
 		while (usersArr.length) {
 			deferreds.push(request(userLinks, usersArr.splice(0, this.apilimit.local)));
 		}
 
-		return $.when(...deferreds).then((...args) => {
-			const /** @type {Set<string>} */ ret = new Set();
-			for (let i = 0; i < args.length; i++) {
-				const marked = args[i];
-				if (!marked) {
-					return null;
-				}
-				for (const user of marked) {
-					ret.add(user);
-				}
+		const args = await Promise.all(deferreds);
+		const /** @type {Set<string>} */ ret = new Set();
+
+		for (let i = 0; i < args.length; i++) {
+			const marked = args[i];
+			if (!marked) {
+				return marked;
 			}
-			return ret;
-		});
+			for (const user of marked) {
+				ret.add(user);
+			}
+		}
+
+		return ret;
 	}
 
 	/**
 	 * @param {UserLinks} userLinks
 	 * @param {string[]} users
 	 * @param {boolean} [isRetry]
-	 * @returns {JQuery.Promise<?Set<string>>} A set of marked users' names or `null` if aborted.
+	 * @returns {JQuery.Promise<Set<string>|false|null>} A set of marked users' names, `false` if the operation
+	 * failed, or `null` if the operation was aborted.
 	 * @private
 	 */
 	bulkMarkupBlocksLocal(userLinks, users, isRetry = false) {
@@ -1285,28 +1330,29 @@ class MarkBLocked {
 			list: 'blocks',
 			bklimit: 'max',
 			bkusers: users.join('|'),
-			bkprop: 'user|by|expiry|reason|flags',
+			bkprop: 'user|by|timestamp|expiry|reason|flags|restrictions',
 			errorformat: 'raw',
 		}, nonwritePost()).then(/** @param {ApiResponse} res */ (res) => {
-			const resBlk = (res && res.query && res.query.blocks) || [];
 			const /** @type {Set<string>} */ ret = new Set();
-			for (const { user, by, expiry, reason, partial } of resBlk) {
-				let clss;
-				// $1: Domain, $2: Expiry, $3: Blocking admin, $4: Reason
-				const titleVars = [this.getMessage('title-domain-local'), '', by, reason];
-				if (/^in/.test(expiry)) {
-					clss = partial ? 'mbl-blocked-partial' : 'mbl-blocked-indef';
-					titleVars[1] = this.getMessage('title-expiry-indefinite');
-				} else {
-					clss = partial ? 'mbl-blocked-partial' : 'mbl-blocked-temp';
-					titleVars[1] = this.getMessage('title-expiry-temporary').replace('$1', expiry);
-				}
-				const tooltip = mw.format(this.getMessage('title-blocked'), ...titleVars);
-				const markedUser = MarkBLocked.applyMarkup(userLinks, user, clss, tooltip);
+			const blocks = (res && res.query && res.query.blocks) || [];
+
+			for (const { user, by, timestamp, expiry, reason, partial, restrictions } of blocks) {
+				const markerData = this.linkMarker.createMarkerData({
+					domain: 'local',
+					by,
+					expiry,
+					timestamp,
+					reason,
+					restrictions: LinkMarker.normalizeRestrictions(partial, restrictions),
+					range: undefined,
+				});
+
+				const markedUser = LinkMarker.applyMarkup(userLinks, user, markerData);
 				if (markedUser) {
 					ret.add(markedUser);
 				}
 			}
+
 			return ret;
 		}).catch(/** @param {Record<string, any>} err */ (_, err) => {
 			if (err.exception === 'abort') {
@@ -1344,49 +1390,56 @@ class MarkBLocked {
 			}
 
 			console.error(err);
-			return new Set();
+			return false;
 		});
 	}
 
 	/**
 	 * @param {UserLinks} userLinks
 	 * @param {string[]} users
-	 * @returns {JQuery.Promise<?Set<string>>} An array of marked users' names or `null` if aborted
+	 * @returns {JQuery.Promise<Set<string>|false|null>} A set of marked users' names, `false` if the operation
+	 * failed, or `null` if the operation was aborted.
 	 * @private
 	 */
 	bulkMarkupBlocksGlobal(userLinks, users) {
 		return MarkBLocked.api.post({
 			list: 'globalblocks',
 			bgtargets: users.join('|'),
-			bgprop: 'target|by|expiry|reason',
+			bgprop: 'target|by|timestamp|expiry|reason|localstatus',
 			bglimit: 'max',
 		}, nonwritePost()).then(/** @param {ApiResponse} res */ (res) => {
-			const resGblk = (res && res.query && res.query.globalblocks) || [];
 			const /** @type {Set<string>} */ ret = new Set();
-			for (const { target, by, expiry, reason } of resGblk) {
-				let clss;
-				// $1: Domain, $2: Expiry, $3: Blocking admin, $4: Reason
-				const titleVars = [this.getMessage('title-domain-global'), '', by, reason];
-				if (/^in/.test(expiry)) {
-					clss = 'mbl-globally-blocked-indef';
-					titleVars[1] = this.getMessage('title-expiry-indefinite');
-				} else {
-					clss = 'mbl-globally-blocked-temp';
-					titleVars[1] = this.getMessage('title-expiry-temporary').replace('$1', expiry);
+			const globalblocks = (res && res.query && res.query.globalblocks) || [];
+
+			for (const { target, by, timestamp, expiry, reason, localstatus } of globalblocks) {
+				// Skip global blocks that are locally disabled on this wiki
+				if (localstatus === 'disabled') {
+					continue;
 				}
-				const tooltip = mw.format(this.getMessage('title-blocked'), ...titleVars);
-				const markedUser = MarkBLocked.applyMarkup(userLinks, target, clss, tooltip);
+
+				const markerData = this.linkMarker.createMarkerData({
+					domain: 'global',
+					by,
+					expiry,
+					timestamp,
+					reason,
+					restrictions: undefined,
+					range: undefined,
+				});
+
+				const markedUser = LinkMarker.applyMarkup(userLinks, target, markerData);
 				if (markedUser) {
 					ret.add(markedUser);
 				}
 			}
+
 			return ret;
 		}).catch(/** @param {Record<string, any>} err */ (_, err) => {
 			if (err.exception === 'abort') {
 				return null;
 			} else {
 				console.error(err);
-				return new Set();
+				return false;
 			}
 		});
 	}
@@ -1394,253 +1447,182 @@ class MarkBLocked {
 	/**
 	 * @param {UserLinks} userLinks
 	 * @param {string[]} usersArr
-	 * @returns {JQuery.Promise<?Set<string>>} An array of marked users' names or `null` if aborted
+	 * @returns {Promise<Set<string>|false|null>} A set of marked users' names, `false` if the operation
+	 * failed, or `null` if the operation was aborted.
 	 * @private
 	 */
-	bulkMarkupGlobalLocks(userLinks, usersArr) {
+	async bulkMarkupGlobalLocks(userLinks, usersArr) {
 		if (!usersArr.length) {
-			return $.Deferred().resolve(new Set()).promise();
+			return new Set();
 		}
 		usersArr = usersArr.slice();
 
-		const className = 'mbl-globally-locked';
-		const /** @type {Set<string>} */ marked = new Set();
-
-		/**
-		 * @param {string[]} users
-		 * @returns {JQuery.Promise<?Record<number, string>>}
-		 */
-		const getLockLogids = (users) => {
-			return MarkBLocked.api.post({
-				list: 'globalusers',
-				gususers: users.join('|'),
-				gusprop: 'locked',
-			}, nonwritePost()).then(/** @param {ApiResponse} res */ (res) => {
-				const globalusers = (res && res.query && res.query.globalusers) || [];
-				const /** @type {Record<number, string>} */ ret = Object.create(null);
-
-				for (const obj of globalusers) {
-					if (obj.invalid) {
-						console.error('Invalid username:' + obj.name);
-						continue;
-					}
-					if (obj.locked && obj.locklogid) {
-						ret[obj.locklogid] = obj.name;
-					}
-					if (obj.locked) {
-						const u = MarkBLocked.applyMarkup(userLinks, obj.name, className);
-						if (u) {
-							marked.add(u);
-						}
-					}
-				}
-
-				return ret;
-			}).catch(/** @param {Record<string, any>} err */ (_, err) => {
-				if (err.exception === 'abort') {
-					return null;
-				} else {
-					console.error(err);
-					return Object.create(null);
-				}
-			});
-		};
-
-		/**
-		 * @param {string[]} logids
-		 * @param {Record<number, string>} logidMap
-		 * @returns {JQuery.Promise<boolean>} `false` if aborted
-		 */
-		const fetchAndAddTooltips = (logids, logidMap) => {
-			return MarkBLocked.metaApi.post({
-				list: 'logevents',
-				leids: logids.join('|'),
-				leaction: 'globalauth/setstatus',
-				leprop: 'ids|user|timestamp|comment|details',
-				lelimit: 'max',
-			}, nonwritePost()).then(/** @param {ApiResponse} res */ (res) => {
-				const logevents = (res && res.query && res.query.logevents) || [];
-
-				for (const log of logevents) {
-					const target = logidMap[log.logid];
-					if (!target) {
-						console.error(`No corresponding username found for logid ${log.logid}`, log);
-						continue;
-					}
-
-					// Evaluate log parameters
-					if (!log.params) {
-						// `actionhidden: true` and the client isn't allowed to see the log
-						continue;
-					}
-					const isLockLog = log.params.added
-						? log.params.added.includes('locked')
-						: log.params['0'] === 'locked';
-					if (!isLockLog) {
-						// Not a global lock log (unexpected because ApiQueryGlobalUsers already ensures this)
-						console.error('Unexpected log entry', log);
-						continue;
-					}
-
-					/**
-					 * - `$1` - Locking steward
-					 * - `$2` - "Since" timestamp
-					 * - `$3` - Reason
-					 *
-					 * @type {[string, string, string]}
-					 */
-					const titleVars = ['??', '??', '??'];
-
-					if (log.user) {
-						titleVars[0] = log.user;
-					}
-
-					titleVars[1] = log.timestamp;
-
-					if (typeof log.comment === 'string') {
-						titleVars[2] = log.comment || '""';
-					}
-
-					const tooltip = mw.format(this.getMessage('title-locked'), ...titleVars);
-					MarkBLocked.applyMarkup(userLinks, target, 'mbl-globally-locked', tooltip);
-				}
-
-				return true;
-			}).catch(/** @param {Record<string, any>} err */ (_, err) => {
-				if (err.exception === 'abort') {
-					return false;
-				} else {
-					console.error(err);
-					return true;
-				}
-			});
-		};
-
-		const /** @type {JQuery.Promise<?Record<number, string>>[]} */ defMarkLocked = [];
+		const /** @type {ReturnType<MarkBLocked['getGlobalLockMap']>[]} */ lockMapPromises = [];
 		while (usersArr.length) {
-			defMarkLocked.push(getLockLogids(usersArr.splice(0, this.apilimit.local)));
+			lockMapPromises.push(this.getGlobalLockMap(usersArr.splice(0, this.apilimit.local)));
 		}
 
-		return $.when(...defMarkLocked).then((...objects) => {
-			// Conflate the array of objects to one object
-			const /** @type {Record<number, string>} */ logidMap = Object.create(null);
-			for (const obj of objects) {
-				if (!obj) {
-					return null;
-				}
-				Object.assign(logidMap, obj);
+		const lockMapArr = await Promise.all(lockMapPromises);
+		if (lockMapArr.includes(null)) {
+			return null; // Aborted
+		}
+		if (lockMapArr.every((map) => map === false)) {
+			return false; // All requests failed
+		}
+		const lockMap = /** @type {Record<string, ?number>} */ (Object.create(null));
+		for (const map of lockMapArr) {
+			if (map) { // Skip failed requests and process the rest
+				Object.assign(lockMap, map);
 			}
-
-			if ($.isEmptyObject(logidMap)) {
-				return marked;
-			}
-
-			const logids = Object.keys(logidMap);
-			const defTooltips = [];
-			while (logids.length) {
-				defTooltips.push(fetchAndAddTooltips(logids.splice(0, this.apilimit.meta), logidMap));
-			}
-
-			return $.when(...defTooltips).then((...results) => {
-				if (results.includes(false)) {
-					return null;
-				}
-				return marked;
-			});
-		});
-	}
-
-	/**
-	 * Applies markup to all anchors associated with the given username.
-	 *
-	 * Adds the specified class to each link and optionally attaches a tooltip.
-	 *
-	 * @param {UserLinks} userLinks
-	 * @param {string} userName
-	 * @param {string} className
-	 * @param {string} [tooltip]
-	 * @returns {?string} The username if any link was marked up, or else `null`.
-	 * @private
-	 */
-	static applyMarkup(userLinks, userName, className, tooltip) {
-		const links = userLinks.get(userName); // Get all links related to the user
-		if (!links) {
-			console.error('MarkBLocked: There\'s no link for User:' + userName);
-			return null;
+		}
+		if ($.isEmptyObject(lockMap)) {
+			return new Set();
 		}
 
-		if (tooltip) {
-			tooltip = this.truncateWikilinks(tooltip).trim().replace(/\n/g, ' ');
+		const logidSet = /** @type {Set<number>} */ (new Set());
+		for (const logid of Object.values(lockMap)) {
+			if (logid !== null) {
+				logidSet.add(logid);
+			}
+		}
+		const logids = Array.from(logidSet);
+		const /** @type {ReturnType<MarkBLocked['getGlobalLockDetails']>[]} */ logDetailsPromises = [];
+		while (logids.length) {
+			logDetailsPromises.push(this.getGlobalLockDetails(logids.splice(0, this.apilimit.meta)));
 		}
 
-		for (const link of links) {
-			link.classList.add(className);
-
-			if (tooltip) {
-				this.addTooltip(link, tooltip);
+		const logDetailsMapArr = await Promise.all(logDetailsPromises);
+		if (logDetailsMapArr.includes(null)) {
+			return null; // Aborted
+		}
+		// Locks whose details failed to be retrieved fall back to the "details unavailable" tooltip below
+		const logDetailsMap = /** @type {Record<number, ApiResponseQueryListLogevents>} */ (Object.create(null));
+		for (const map of logDetailsMapArr) {
+			if (map) {
+				Object.assign(logDetailsMap, map);
 			}
 		}
 
-		return userName;
-	}
+		const ret = /** @type {Set<string>} */ (new Set());
+		for (const [username, logid] of Object.entries(lockMap)) {
+			const log = (logid !== null && logDetailsMap[logid]) || null;
+			let markedUser;
 
-	/**
-	 * Truncates [[wikilink]] markups in a string by extracting their display texts.
-	 *
-	 * @param {string} str
-	 * @returns {string}
-	 * @private
-	 */
-	static truncateWikilinks(str) {
-		const regex = /\[\[([^|\]]+)(?:\|([^\]]+))?\]\]/g;
-		let ret = str;
-		let m;
-		while ((m = regex.exec(str))) {
-			ret = ret.replace(m[0], m[2] || m[1]);
+			if (log === null) {
+				const markerData = {
+					className: 'mbl-globally-locked',
+					tooltip: this.msg('tooltip-global-locked-nodetails').plain(),
+				};
+				markedUser = LinkMarker.applyMarkup(userLinks, username, markerData);
+			} else {
+				// `user` and `comment` may be missing if hidden from the client
+				const { user, comment, timestamp } = log;
+
+				const by = user !== undefined ? user : this.msg('tooltip-usernamehidden').plain();
+				const reason = comment !== undefined ? comment : this.msg('tooltip-reasonhidden').plain();
+
+				const markerData = this.linkMarker.createMarkerData({
+					domain: 'global',
+					by,
+					expiry: null,
+					timestamp,
+					reason,
+					restrictions: undefined,
+					range: undefined,
+				});
+				markedUser = LinkMarker.applyMarkup(userLinks, username, markerData);
+			}
+
+			if (markedUser) {
+				ret.add(markedUser);
+			}
 		}
+
 		return ret;
 	}
 
 	/**
-	 * Adds a tooltip to a user link.
-	 *
-	 * @param {HTMLAnchorElement} anchor
-	 * @param {string} text
+	 * @param {string[]} users
+	 * @returns {JQuery.Promise<Record<string, ?number>|false|null>} Mapping from locked users' names to
+	 * their corresponding central wiki log IDs, `false` if the operation failed, or `null` if the operation
+	 * was aborted.
 	 * @private
 	 */
-	static addTooltip(anchor, text) {
-		const current = anchor.dataset.mblTooltip;
-		anchor.dataset.mblTooltip = current ? current + '\n' + text : text;
+	getGlobalLockMap(users) {
+		return MarkBLocked.api.post({
+			list: 'globalusers',
+			gususers: users.join('|'),
+			gusprop: 'locked',
+		}, nonwritePost()).then(/** @param {ApiResponse} res */ (res) => {
+			const /** @type {Record<string, ?number>} */ ret = Object.create(null);
+			const globalusers = (res && res.query && res.query.globalusers) || [];
+
+			for (const { name, invalid, locked, locklogid } of globalusers) {
+				if (invalid) {
+					console.error('Invalid username:' + name);
+					continue;
+				}
+				if (!locked) {
+					continue;
+				}
+				ret[name] = locklogid || null;
+			}
+
+			return ret;
+		}).catch(/** @param {Record<string, any>} err */ (_, err) => {
+			if (err.exception === 'abort') {
+				return null;
+			} else {
+				console.error(err);
+				return false;
+			}
+		});
 	}
 
 	/**
-	 * Initializes a single delegated tooltip widget for all marked user links.
-	 *
-	 * The widget is a subclass of `$.ui.tooltip` registered under its own name, so that its instance
-	 * does not collide with any `.tooltip()` instance that other scripts may create on `<body>`.
-	 *
-	 * @returns {void}
+	 * @param {number[]} logids
+	 * @returns {JQuery.Promise<Record<number, ApiResponseQueryListLogevents>|false|null>} Mapping from
+	 * lock logids to their corresponding log details, `false` if the operation failed, or
+	 * `null` if the operation was aborted.
 	 * @private
-	 * @requires jquery.ui
 	 */
-	static initTooltip() {
-		$.widget('mbl.mblTooltip', $.ui.tooltip, {});
-		/** @type {JQuery & { mblTooltip(options: JQueryUI.TooltipOptions): JQuery }} */
-		($(document.body)).mblTooltip({
-			tooltipClass: 'mbl-tooltip',
-			items: '.mbl-userlink[data-mbl-tooltip]',
-			content: /** @this {HTMLAnchorElement} */ function () {
-				const tt = this.dataset.mblTooltip;
-				if (tt) {
-					return $('<ul>').append(
-						tt.split('\n').map((line) => $('<li>').text(line))
-					);
+	getGlobalLockDetails(logids) {
+		return MarkBLocked.metaApi.post({
+			list: 'logevents',
+			leids: logids.join('|'),
+			leaction: 'globalauth/setstatus',
+			leprop: 'ids|user|timestamp|comment|details',
+			lelimit: 'max',
+		}, nonwritePost()).then(/** @param {ApiResponse} res */ (res) => {
+			const ret = /** @type {Record<number, ApiResponseQueryListLogevents>} */ (Object.create(null));
+			const logevents = (res && res.query && res.query.logevents) || [];
+
+			for (const log of logevents) {
+				if (!log.params) {
+					// `actionhidden: true` and the client isn't allowed to see the log
+					continue;
 				}
-			},
-			position: {
-				my: 'left bottom',
-				at: 'left top',
-			},
+
+				const isLockLog = log.params.added
+					? log.params.added.includes('locked')
+					: log.params['0'] === 'locked';
+				if (!isLockLog) {
+					// Not a global lock log (unexpected because ApiQueryGlobalUsers already ensures this)
+					console.error('Unexpected log entry', log);
+					continue;
+				}
+
+				ret[log.logid] = log;
+			}
+
+			return ret;
+		}).catch(/** @param {Record<string, any>} err */ (_, err) => {
+			if (err.exception === 'abort') {
+				return null;
+			} else {
+				console.error(err);
+				return false;
+			}
 		});
 	}
 
@@ -1653,7 +1635,7 @@ class MarkBLocked {
 	/**
 	 * Sends batched API requests.
 	 *
-	 * When additional markup functionalities are enabled, MarkBLocked may need to send a large number
+	 * When additional markup features are enabled, MarkBLocked may need to send a large number
 	 * of API requests. Sending too many at once can trigger a `net::ERR_INSUFFICIENT_RESOURCES` error.
 	 * This private method mitigates that by dividing requests into batches of 500, processing each
 	 * batch sequentially after the previous one has resolved.
@@ -1731,6 +1713,15 @@ class MarkBLocked {
 		)(0);
 	}
 }
+MarkBLocked.DEFAULT_OPTION_KEY = 'userjs-markblocked-config';
+MarkBLocked.STORAGE_KEY_PREFIX = 'MarkBLocked-';
+/**
+ * @type {ReadonlySet<string>}
+ */
+MarkBLocked.USED_PERMISSIONS = new Set([
+	'apihighlimits',
+	'checkuser-temporary-account',
+]);
 /**
  * @type {mw.Api}
  */
@@ -1739,20 +1730,291 @@ MarkBLocked.api = Object.create(null);
  * @type {mw.Api}
  */
 MarkBLocked.metaApi = Object.create(null);
+MarkBLocked.abortHook = mw.hook('userjs.markblocked.aborted');
+
+class I18n {
+
+	/**
+	 * @param {ConstructorConfig} cfg
+	 * @param {ReadonlyArray<string>} actionRestrictions
+	 * @return {JQuery.Promise<void>}
+	 */
+	static init(cfg, actionRestrictions) {
+		I18n.reused.push(
+			// Messages used here:
+			// - ipb-action-create
+			// - ipb-action-move
+			// - ipb-action-thanks
+			// - ipb-action-upload
+			// @ts-expect-error r is inferred as a string
+			...actionRestrictions.map((r) => `ipb-action-${r}`)
+		);
+
+		if (cfg.i18n && $.isPlainObject(cfg.i18n)) {
+			Object.assign(I18n.i18n, cfg.i18n);
+		}
+
+		if (cfg.lang !== undefined) {
+			cfg.lang = String(cfg.lang);
+		}
+		if (cfg.lang) {
+			if (cfg.lang in I18n.i18n) {
+				I18n.lang = cfg.lang;
+			} else {
+				console.error(`MarkBLocked does not have "${cfg.lang}" language support for its interface.`);
+			}
+		}
+
+		const lang = I18n.lang;
+		const prefix = MarkBLocked.STORAGE_KEY_PREFIX;
+		const cacheKeys = {
+			messages: prefix + 'messages-' + lang,
+			namespaces_noncontentlang: prefix + 'namespaces_noncontentlang',
+		};
+
+		const map = I18n.map;
+		map.set(I18n.i18n[I18n.lang]);
+
+		/** @type {Record<string, string>|false|null} */
+		const cachedMessages = mw.storage.getObject(cacheKeys.messages);
+		if (cachedMessages && $.isPlainObject(cachedMessages)) {
+			map.set(cachedMessages);
+		}
+
+		const formattedNamespaces = I18n.formattedNamespaces;
+		if (mw.config.get('wgContentLanguage') === lang) {
+			Object.assign(formattedNamespaces, mw.config.get('wgFormattedNamespaces'));
+		}
+		if ($.isEmptyObject(formattedNamespaces)) {
+			/** @type {Record<string, string>|false|null} */
+			const cachedNamespaces = mw.storage.getObject(cacheKeys.namespaces_noncontentlang);
+			if (cachedNamespaces && $.isPlainObject(cachedNamespaces)) {
+				Object.assign(formattedNamespaces, cachedNamespaces);
+			}
+		}
+
+		const canUseExportedMsg = mw.config.get('wgUserLanguage') === lang;
+		const missingMsg = /** @type {string[]} */ ([]);
+
+		for (const msgKey of I18n.reused) {
+			let set = false;
+			let msg = map.get(msgKey);
+			if (msg === null && canUseExportedMsg) {
+				msg = mw.messages.get(msgKey);
+				set = true;
+			}
+			if (msg === null) {
+				missingMsg.push(msgKey);
+			} else if (set) {
+				map.set(msgKey, msg);
+			}
+		}
+
+		if (!missingMsg.length && $.isEmptyObject(formattedNamespaces)) {
+			return $.Deferred().resolve().promise();
+		}
+
+		const params = Object.create(null);
+
+		if (missingMsg.length) {
+			params.meta = ['allmessages'];
+			params.ammessages = I18n.reused.join('|');
+			params.amlang = lang;
+		}
+
+		if ($.isEmptyObject(formattedNamespaces)) {
+			params.meta = params.meta || [];
+			params.meta.push('siteinfo');
+			params.siprop = 'namespaces';
+		}
+
+		return MarkBLocked.api.get(params).then(/** @param {ApiResponse} res */ (res, jqXHR) => {
+			const allmessages = res && res.query && res.query.allmessages;
+			const namespaces = res && res.query && res.query.namespaces;
+
+			const missing = /** @type {string[]} */ ([]);
+			if (allmessages) {
+				for (const { name, content } of allmessages) {
+					if (content !== undefined) {
+						map.set(name, content);
+					}
+				}
+
+				const ignore = new Set([
+					// BC: Introduced in MW 1.47
+					'logentry-partialblock-block-createpage-ns',
+				]);
+				const data = map.get(I18n.reused);
+				for (const [key, value] of Object.entries(data)) {
+					if (typeof value !== 'string' && !ignore.has(key)) {
+						missing.push(key);
+					}
+				}
+
+				if (!missing.length) {
+					mw.storage.setObject(cacheKeys.messages, data, daysInSeconds(3));
+				}
+			}
+
+			if (namespaces) {
+				const nsMap = /** @type {Record<string, string>} */ (Object.create(null));
+				for (const { id, name, canonical } of Object.values(namespaces)) {
+					nsMap[id] = canonical !== undefined ? canonical : name;
+				}
+				Object.assign(formattedNamespaces, nsMap);
+				mw.storage.setObject(cacheKeys.namespaces_noncontentlang, nsMap, daysInSeconds(7));
+			}
+
+			/** @type {?[string, string]} */
+			let errorInfo = null;
+			if (missing.length) {
+				errorInfo = [
+					'messagesmissing',
+					'Could not retrieve messages: ' + missing.join(', '),
+				];
+			} else if ($.isEmptyObject(formattedNamespaces)) {
+				errorInfo = [
+					'namespaceinfomissing',
+					'Could not retrieve namespace information',
+				];
+			}
+			if (errorInfo !== null) {
+				const [code, info] = errorInfo;
+				return $.Deferred().reject(code, info, res, jqXHR).promise();
+			}
+		});
+	}
+
+	static getLanguageCode() {
+		return I18n.lang;
+	}
+
+	/**
+	 * @param {keyof(MediaWikiMessages &  Messages)} key
+	 * @param  {...(string|undefined)} parameters
+	 * @returns {mw.Message}
+	 */
+	static newFromKey(key, ...parameters) {
+		if (!I18n.map.exists(key)) {
+			throw new Error(`Message not found: ${key}`);
+		}
+		return new mw.Message(I18n.map, key, parameters);
+	}
+
+	/**
+	 * Gets a jQuery object containing the given interface message preceded by an exclamation mark.
+	 *
+	 * @param {keyof Messages} key
+	 * @param {boolean} [omit] Whether to omit the exclamation mark (default: `false`)
+	 * @returns {JQuery<HTMLSpanElement>}
+	 */
+	static exclaim(key, omit = false) {
+		return $('<span>').append(
+			// .mblc-exclamation has a width; hence the tag itself should always be added
+			$('<b>').addClass('mblc-exclamation').text(omit ? '' : '!'),
+			document.createTextNode(I18n.newFromKey(key).text())
+		);
+	}
+
+	/**
+	 * Strips [[wikilink]] markup from a string, keeping the display text of each link.
+	 *
+	 * @param {string} str
+	 * @returns {string}
+	 */
+	static stripWikilinks(str) {
+		const regex = /\[\[([^|\]]+)(?:\|([^\]]+))?\]\]/g;
+		let ret = str;
+		let m;
+		while ((m = regex.exec(str))) {
+			ret = ret.replace(m[0], m[2] || m[1]);
+		}
+		return ret;
+	}
+
+	/**
+	 * Takes a list of strings and builds a locale-friendly comma-separated list, using the local
+	 * comma-separator message. The last two strings are chained with an "and".
+	 *
+	 * This method is adapted from `Language::listToText` in MediaWiki-core.
+	 *
+	 * @param {string[]} list
+	 * @return {string}
+	 */
+	static listToText(list) {
+		const itemCount = list.length;
+		if (!itemCount) {
+			return '';
+		}
+		list = list.slice();
+		let text = /** @type {string} */ (list.pop());
+		if (itemCount > 1) {
+			const and = I18n.newFromKey('and').text();
+			const space = I18n.newFromKey('word-separator').text();
+			let comma = '';
+			if (itemCount > 2) {
+				comma = I18n.newFromKey('comma-separator').text();
+			}
+			text = list.join(comma) + and + space + text;
+		}
+		return text;
+	}
+
+	/**
+	 * Converts namespace IDs to their display names.
+	 *
+	 * @param {number[]} namespaces
+	 * @returns {string[]}
+	 * @throws {Error} If the name of any namespace is unavailable.
+	 */
+	static formatNamespaces(namespaces) {
+		return namespaces.map((ns) => {
+			if (ns === 0) {
+				return I18n.newFromKey('blanknamespace').plain();
+			}
+			const name = I18n.formattedNamespaces[ns];
+			if (name === undefined) {
+				throw new Error(`Namespace name not found: ${ns}`);
+			}
+			return name;
+		});
+	}
+}
+I18n.lang = 'en';
+I18n.map = new mw.Map();
+/**
+ * @type {Record<string, string>}
+ */
+I18n.formattedNamespaces = Object.create(null);
+/**
+ * The keys of MediaWiki messages reused for MarkBLocked.
+ *
+ * @type {Array<keyof MediaWikiMessages>}
+ */
+I18n.reused = [
+	'and',
+	'word-separator',
+	'comma-separator',
+	'blanknamespace',
+	'logentry-partialblock-block-page',
+	'logentry-partialblock-block-ns',
+	'logentry-partialblock-block-action',
+	'logentry-partialblock-block-createpage-ns',
+];
 /**
  * @type {Record<string, Messages>}
  */
-MarkBLocked.i18n = {
+I18n.i18n = {
 	en: {
 		'config-label-heading': 'MarkBLocked configurations',
 		'config-label-fsgeneral': 'General settings',
 		'config-label-genportlet': 'Generate a portlet link to the config page',
 		'config-label-fsmarkup': 'Markup settings',
 		'config-help-resources': 'Features with an exclamation mark may consume server resources.',
-		'config-label-rangeblocks': 'Mark up IPs in locally blocked IP ranges',
-		'config-label-g_locks': 'Mark up globally locked users',
-		'config-label-g_blocks': 'Mark up globally blocked users and IPs',
-		'config-label-g_rangeblocks': 'Mark up IPs in globally blocked IP ranges',
+		'config-label-rangeblocks': 'Mark IPs that fall within locally blocked IP ranges',
+		'config-label-g_locks': 'Mark globally locked users',
+		'config-label-g_blocks': 'Mark globally blocked users and IPs',
+		'config-label-g_rangeblocks': 'Mark IPs that fall within globally blocked IP ranges',
 		'config-help-g_rangeblocks': 'This option can be configured only when markup for global blocks is enabled.',
 		'config-label-save': 'Save settings',
 		'config-label-saving': 'Saving settings...',
@@ -1765,13 +2027,29 @@ MarkBLocked.i18n = {
 		'toggle-title-disabled': 'MarkBLocked is temporarily disabled. Click to enable it again.',
 		'toggle-notify-enabled': 'Enabled MarkBLocked.',
 		'toggle-notify-disabled': 'Temporarily disabled MarkBLocked.',
-		'title-domain-local': 'Locally',
-		'title-domain-global': 'Globally',
-		'title-expiry-indefinite': 'indefinitely',
-		'title-expiry-temporary': 'until $1',
-		'title-blocked': '$1 blocked $2 by $3: $4',
-		'title-rangeblocked': '$1 range-blocked in /$2 $3 by $4: $5',
-		'title-locked': 'Globally locked by $1 since $2: $3',
+		'tooltip-expiry-indefinite': 'indefinite',
+		'tooltip-expiry-temporary': 'until $1',
+		'tooltip-timeago': '$1 ago',
+		'tooltip-timeago-now': 'just now',
+		'tooltip-duration-pair': '$1 $2',
+		'tooltip-duration-years': '{{PLURAL:$1|$1 year|$1 years}}',
+		'tooltip-duration-months': '{{PLURAL:$1|$1 month|$1 months}}',
+		'tooltip-duration-days': '{{PLURAL:$1|$1 day|$1 days}}',
+		'tooltip-duration-hours': '{{PLURAL:$1|$1 hour|$1 hours}}',
+		'tooltip-duration-minutes': '{{PLURAL:$1|$1 minute|$1 minutes}}',
+		'tooltip-duration-seconds': '{{PLURAL:$1|$1 second|$1 seconds}}',
+		'tooltip-usernamehidden': '(username hidden)',
+		'tooltip-reasonhidden': '(reason hidden)',
+		'tooltip-nonediting-actions': 'specified non-editing actions',
+		'tooltip-restrictions-unknown': 'specific pages, namespaces, or actions',
+		'tooltip-local-direct-blocked-sitewide': 'Blocked ($2) by $1 ($3)$4',
+		'tooltip-local-direct-blocked-partial': 'Partially blocked from $5 ($2) by $1 ($3)$4',
+		'tooltip-local-range-blocked-sitewide': 'Blocked in range $6 ($2) by $1 ($3)$4',
+		'tooltip-local-range-blocked-partial': 'Partially blocked in range $6 from $5 ($2) by $1 ($3)$4',
+		'tooltip-global-direct-blocked': 'Globally blocked ($2) by $1 ($3)$4',
+		'tooltip-global-range-blocked': 'Globally blocked in range $6 ($2) by $1 ($3)$4',
+		'tooltip-global-locked': 'Globally locked by $1 ($3)$4',
+		'tooltip-global-locked-nodetails': 'Globally locked (details unavailable)',
 	},
 	ja: {
 		'config-label-heading': 'MarkBLockedの設定',
@@ -1795,22 +2073,459 @@ MarkBLocked.i18n = {
 		'toggle-title-disabled': 'MarkBLockedが一時的に無効化されています。クリックすると再有効化します。',
 		'toggle-notify-enabled': 'MarkBLockedを有効化しました。',
 		'toggle-notify-disabled': 'MarkBLockedを一時的に無効化しました。',
-		'title-domain-local': 'ローカル',
-		'title-domain-global': 'グローバル',
-		'title-expiry-indefinite': '無期限',
-		'title-expiry-temporary': '$1まで',
-		'title-blocked': '$3により$2$1ブロック中: $4',
-		'title-rangeblocked': '$4により/$2で$3$1レンジブロック中: $5',
-		'title-locked': '$1により$2からグローバルロック中: $3',
+		'tooltip-expiry-indefinite': '無期限',
+		'tooltip-expiry-temporary': '$1まで',
+		'tooltip-timeago': '$1前',
+		'tooltip-timeago-now': 'たった今',
+		'tooltip-duration-pair': '$1$2',
+		'tooltip-duration-years': '$1年',
+		'tooltip-duration-months': '$1か月',
+		'tooltip-duration-days': '$1日',
+		'tooltip-duration-hours': '$1時間',
+		'tooltip-duration-minutes': '$1分',
+		'tooltip-duration-seconds': '$1秒',
+		'tooltip-usernamehidden': '(利用者名は除去されています)',
+		'tooltip-reasonhidden': '(理由は除去されています)',
+		'tooltip-nonediting-actions': '特定の非編集操作',
+		'tooltip-restrictions-unknown': '特定のページ、名前空間、または操作',
+		'tooltip-local-direct-blocked-sitewide': 'ブロック中 ($2); 対処者: $1 ($3)$4',
+		'tooltip-local-direct-blocked-partial': '部分ブロック中 ($2; $5); 対処者: $1 ($3)$4',
+		'tooltip-local-range-blocked-sitewide': 'ブロック中 ($2); レンジ: $6; 対処者: $1 ($3)$4',
+		'tooltip-local-range-blocked-partial': '部分ブロック中 ($2; $5); レンジ: $6; 対処者: $1 ($3)$4',
+		'tooltip-global-direct-blocked': 'グローバルブロック中 ($2); 対処者: $1 ($3)$4',
+		'tooltip-global-range-blocked': 'グローバルブロック中 ($2); レンジ: $6; 対処者: $1 ($3)$4',
+		'tooltip-global-locked': 'グローバルロック中; 対処者: $1 ($3)$4',
+		'tooltip-global-locked-nodetails': 'グローバルロック中 (詳細不明)',
 	},
 };
 
-MarkBLocked.defaultOptionKey = 'userjs-markblocked-config';
-MarkBLocked.abortHook = mw.hook('userjs.markblocked.aborted');
+class LinkMarker {
 
-function isMetaWiki() {
-	return mw.config.get('wgWikiID') === 'metawiki';
+	/**
+	 * Initializes a single delegated tooltip widget for all marked user links.
+	 *
+	 * The widget is a subclass of `$.ui.tooltip` registered under its own name, so that its instance
+	 * does not collide with any `.tooltip()` instance that other scripts may create on `<body>`.
+	 *
+	 * @returns {void}
+	 * @requires jquery.ui
+	 */
+	static initTooltip() {
+		$.widget('mbl.mblTooltip', $.ui.tooltip, {});
+		/** @type {JQuery & { mblTooltip(options: JQueryUI.TooltipOptions): JQuery }} */
+		($(document.body)).mblTooltip({
+			tooltipClass: 'mbl-tooltip',
+			items: '.mbl-userlink[data-mbl-tooltip]',
+			content: /** @this {HTMLAnchorElement} */ function () {
+				const tt = this.dataset.mblTooltip;
+				if (tt) {
+					return $('<ul>').append(
+						tt.split('\n').map((line) => $('<li>').text(line))
+					);
+				}
+			},
+			position: {
+				my: 'left bottom',
+				at: 'left top',
+			},
+		});
+	}
+
+	constructor() {
+		/**
+		 * @type {DateFormatters}
+		 * @readonly
+		 * @private
+		 */
+		this.dateFormatters = LinkMarker.createDateFormatters();
+	}
+
+	/**
+	 * Creates formatters for timestamps in the given language and the user's preferred time zone.
+	 *
+	 * @returns {DateFormatters}
+	 * @private
+	 */
+	static createDateFormatters() {
+		const lang = I18n.getLanguageCode();
+		/** @type {string | undefined} */
+		let locale = lang;
+		try {
+			Intl.DateTimeFormat.supportedLocalesOf(lang);
+		} catch (_) {
+			locale = undefined; // Malformed language tag; use the browser's default locale
+		}
+
+		const options = /** @type {Intl.DateTimeFormatOptions} */ ({
+			year: 'numeric',
+			month: 'short',
+			day: 'numeric',
+			hour: '2-digit',
+			minute: '2-digit',
+			hourCycle: 'h23', // `hour12: false` may render midnight as "24:00"
+		});
+
+		// The "timecorrection" user option is one of:
+		// "ZoneInfo|<offset>|<tz name>", "Offset|<offset>", or "System|<offset>", where <offset> is in minutes
+		const [type, offsetStr, tzName] = String(mw.user.options.get('timecorrection') || '').split('|');
+		let offset = parseInt(offsetStr);
+		if (Number.isNaN(offset)) {
+			offset = 0;
+		}
+
+		/** @type {?DateFormatters['absolute']} */
+		let absolute = null;
+		if (type === 'ZoneInfo' && tzName) {
+			try {
+				// Let Intl handle the time zone, including DST
+				const formatter = new Intl.DateTimeFormat(locale, Object.assign({ timeZone: tzName }, options));
+				absolute = (date) => formatter.format(date);
+			} catch (_) {
+				// Unknown time zone name; fall back to the fixed offset below
+			}
+		}
+		if (!absolute) {
+			const formatter = new Intl.DateTimeFormat(locale, Object.assign({ timeZone: 'UTC' }, options));
+			absolute = (date) => formatter.format(new Date(date.getTime() + offset * 60 * 1000));
+		}
+
+		return { absolute };
+	}
+
+	/**
+	 * @type {typeof I18n.newFromKey}
+	 * @private
+	 */
+	msg(key, ...parameters) {
+		return I18n.newFromKey(key, ...parameters);
+	}
+
+	/**
+	 * @typedef {{ className: string; tooltip: string; }} MarkerData
+	 */
+	/**
+	 * @param {object} data
+	 * @param {'local' | 'global'} data.domain
+	 * @param {string} data.by
+	 * @param {?string} data.expiry `null` for global locks
+	 * @param {string} data.timestamp
+	 * @param {string} data.reason
+	 * @param {ApiResponseQueryListBlocksRestrictions} [data.restrictions]
+	 * @param {string} [data.range]
+	 * @returns {MarkerData}
+	 */
+	createMarkerData({ domain, by, expiry, timestamp, reason, restrictions, range }) {
+		let indef;
+		if (expiry === null) {
+			indef = null;
+			expiry = '';
+		} else {
+			indef = mw.util.isInfinity(expiry);
+		}
+		const isGlobal = domain === 'global';
+
+		let /** @type {string} */ className;
+		let /** @type {keyof Messages} */ tooltipMsg;
+		if (indef === null) {
+			if (!isGlobal) {
+				throw new Error('"expiry" should not be null when the domain is local');
+			}
+			className = 'mbl-globally-locked';
+			tooltipMsg = 'tooltip-global-locked';
+		} else if (isGlobal) {
+			if (restrictions) {
+				throw new Error('"restrictions" should be undefined when the domain is global');
+			}
+			className = indef ? 'mbl-globally-blocked-indef' : 'mbl-globally-blocked-temp';
+			tooltipMsg = range ? 'tooltip-global-range-blocked' : 'tooltip-global-direct-blocked';
+		} else if (restrictions) {
+			className = 'mbl-blocked-partial';
+			tooltipMsg = range ? 'tooltip-local-range-blocked-partial' : 'tooltip-local-direct-blocked-partial';
+		} else {
+			className = indef ? 'mbl-blocked-indef' : 'mbl-blocked-temp';
+			tooltipMsg = range ? 'tooltip-local-range-blocked-sitewide' : 'tooltip-local-direct-blocked-sitewide';
+		}
+
+		const expiryText = indef === null ? undefined :
+			indef
+			? this.msg('tooltip-expiry-indefinite').plain()
+			: this.msg('tooltip-expiry-temporary', this.formatDate(expiry)).plain();
+		const reasonText = reason ? `: ${I18n.stripWikilinks(reason)}` : '';
+		const since = this.formatRelativeTime(timestamp);
+		const restrictionText = restrictions && this.formatRestrictions(restrictions);
+
+		/**
+		 * * `$1` - Blocking admin
+		 * * `$2` - Expiry
+		 * * `$3` - Relative date
+		 * * `$4` - Reason (preceded by a colon and a space if non-empty)
+		 * * `$5` - Partial block restrictions
+		 * * `$6` - Range-block target
+		 */
+		const tooltip = this.msg(tooltipMsg)
+			.params([by, expiryText, since, reasonText, restrictionText, range])
+			.text();
+
+		return { className, tooltip };
+	}
+
+	/**
+	 * Formats an ISO 8601 timestamp as an absolute date and time.
+	 *
+	 * @param {string} timestamp
+	 * @returns {string} The formatted date, or the input as-is if it can't be parsed.
+	 * @private
+	 */
+	formatDate(timestamp) {
+		const date = new Date(timestamp);
+		if (isNaN(date.getTime())) {
+			return timestamp;
+		}
+		return this.dateFormatters.absolute(date);
+	}
+
+	/**
+	 * Formats an ISO 8601 timestamp as the time elapsed since then, using up to two units
+	 * (e.g., "1 year 9 months ago", "3 hours 2 minutes ago").
+	 *
+	 * @param {string} timestamp
+	 * @returns {string} The formatted elapsed time, or the input as-is if it can't be parsed.
+	 * @private
+	 */
+	formatRelativeTime(timestamp) {
+		const time = Date.parse(timestamp);
+		if (Number.isNaN(time)) {
+			return timestamp;
+		}
+
+		// Treat future timestamps (e.g., due to clock skew) as "just now"
+		const elapsed = Math.max(0, Math.floor((Date.now() - time) / 1000));
+		const units = LinkMarker.TIME_UNITS;
+
+		for (let i = 0; i < units.length; i++) {
+			const unit = units[i];
+			const value = Math.floor(elapsed / unit.seconds);
+			if (!value) {
+				continue;
+			}
+
+			let text = this.msg(unit.msgKey, String(value)).text();
+			const next = unit.withNext ? units[i + 1] : undefined;
+			if (next) {
+				const nextValue = Math.floor((elapsed % unit.seconds) / next.seconds);
+				if (nextValue) {
+					const nextText = this.msg(next.msgKey, String(nextValue)).text();
+					text = this.msg('tooltip-duration-pair', text, nextText).plain();
+				}
+			}
+			return this.msg('tooltip-timeago', text).plain();
+		}
+
+		return this.msg('tooltip-timeago-now').plain();
+	}
+
+	/**
+	 * Normalizes the `restrictions` property of a `list=blocks` response.
+	 *
+	 * The API returns an empty array instead of an empty object when a partial block has no
+	 * restrictions, and restrictions are irrelevant to sitewide blocks.
+	 *
+	 * @param {boolean} partial
+	 * @param {ApiResponseQueryListBlocks['restrictions']} restrictions
+	 * @returns {ApiResponseQueryListBlocksRestrictions | undefined} An object for partial blocks,
+	 * or `undefined` for sitewide blocks.
+	 */
+	static normalizeRestrictions(partial, restrictions) {
+		if (!partial) {
+			return undefined;
+		}
+		if (Array.isArray(restrictions)) {
+			restrictions = Object.create(null);
+		}
+		return /** @type {ApiResponseQueryListBlocksRestrictions} */ (restrictions);
+	}
+
+	/**
+	 * Converts partial block restrictions to a human-readable string.
+	 *
+	 * If any message or namespace name required for this is unavailable (e.g., because it failed to load),
+	 * a generic description is returned instead.
+	 *
+	 * @param {ApiResponseQueryListBlocksRestrictions} restrictions
+	 * @returns {string}
+	 * @private
+	 */
+	formatRestrictions(restrictions) {
+		try {
+			return this.formatRestrictionsInDetail(restrictions);
+		} catch (err) {
+			console.warn('MarkBLocked: Failed to describe partial block restrictions:', err);
+			return this.msg('tooltip-restrictions-unknown').plain();
+		}
+	}
+
+	/**
+	 * @param {ApiResponseQueryListBlocksRestrictions} restrictions
+	 * @returns {string}
+	 * @throws {Error} If any required message or namespace name is unavailable.
+	 * @private
+	 */
+	formatRestrictionsInDetail({ pages, namespaces, actions, createpagenamespaces }) {
+		const list = /** @type {string[]} */ ([]);
+
+		if (pages && pages.length) {
+			const titles = pages.map((obj) => obj.title);
+			list.push(
+				this.msg('logentry-partialblock-block-page')
+					.params([pages.length, I18n.listToText(titles)])
+					.text()
+			);
+		}
+		if (namespaces && namespaces.length) {
+			const formatted = I18n.formatNamespaces(namespaces);
+			list.push(
+				this.msg('logentry-partialblock-block-ns')
+					.params([formatted.length, I18n.listToText(formatted)])
+					.text()
+			);
+		}
+		if (actions && actions.length) {
+			// Messages used here:
+			// - ipb-action-create
+			// - ipb-action-move
+			// - ipb-action-thanks
+			// - ipb-action-upload
+			// @ts-expect-error `action` is inferred as a string
+			const formatted = actions.map((action) => this.msg(`ipb-action-${action}`).text());
+			list.push(
+				this.msg('logentry-partialblock-block-action')
+					.params([formatted.length, I18n.listToText(formatted)])
+					.text()
+			);
+		}
+		if (createpagenamespaces && createpagenamespaces.length) {
+			const formatted = I18n.formatNamespaces(createpagenamespaces);
+			list.push(
+				this.msg('logentry-partialblock-block-createpage-ns')
+					.params([formatted.length, I18n.listToText(formatted)])
+					.text()
+			);
+		}
+
+		return list.length
+			? I18n.listToText(list)
+			: this.msg('tooltip-nonediting-actions').plain();
+	}
+
+	/**
+	 * Applies markup to all anchors associated with the given username.
+	 *
+	 * Adds the marker class to each link (see {@link LinkMarker.applyMarkerClasses}) and appends the tooltip text.
+	 *
+	 * @param {UserLinks} userLinks
+	 * @param {string} userName
+	 * @param {MarkerData} markerData
+	 * @returns {?string} The username if any link was marked up, or else `null`.
+	 */
+	static applyMarkup(userLinks, userName, markerData) {
+		const links = userLinks.get(userName); // Get all links related to the user
+		if (!links) {
+			console.error('MarkBLocked: There\'s no link for User:' + userName);
+			return null;
+		}
+
+		const className = markerData.className;
+		const tooltip = markerData.tooltip.replace(/\n/g, ' ').trim();
+
+		for (const link of links) {
+			LinkMarker.applyMarkerClasses(className, link);
+
+			const current = link.dataset.mblTooltip;
+			link.dataset.mblTooltip = current ? current + '\n' + tooltip : tooltip;
+		}
+
+		return userName;
+	}
+
+	/**
+	 * Applies a marker class to the given link, resolving conflicts with existing marker classes.
+	 *
+	 * Classes in the same group of {@link LinkMarker.EXCLUSIVE_CLASS_GROUPS} are mutually exclusive:
+	 * only the most severe one is kept. Classes outside these groups are simply added. The styles
+	 * of the marker classes are defined as follows:
+	 *
+	 * * mbl-blocked-indef
+	 *   * opacity: 0.6;
+	 *   * text-decoration: line-through double;
+	 * * mbl-blocked-temp
+	 *   * text-decoration: line-through;
+	 * * mbl-blocked-partial
+	 *   * text-decoration: underline dotted;
+	 * * mbl-globally-locked
+	 *   * opacity: 0.6;
+	 *   * border-bottom: red double;
+	 * * mbl-globally-blocked-indef
+	 *   * opacity: 0.6;
+	 *   * border-bottom: 2px red dashed;
+	 * * mbl-globally-blocked-temp
+	 *   * border-bottom: 2px red dashed;
+	 *
+	 * @param {string} className
+	 * @param {HTMLAnchorElement} link
+	 * @returns {void}
+	 * @private
+	 */
+	static applyMarkerClasses(className, link) {
+		const group = LinkMarker.EXCLUSIVE_CLASS_GROUPS.find((g) => g.includes(className));
+		if (!group) {
+			link.classList.add(className);
+			return;
+		}
+
+		const rank = group.indexOf(className);
+		for (let i = 0; i < group.length; i++) {
+			if (!link.classList.contains(group[i])) {
+				continue;
+			}
+			if (i <= rank) {
+				return; // An equally or more severe marker is already applied
+			}
+			link.classList.remove(group[i]);
+		}
+		link.classList.add(className);
+	}
 }
+/**
+ * Groups of mutually exclusive marker classes, ordered from most to least severe.
+ *
+ * A sitewide temporary block is considered more severe than an indefinite partial block, and
+ * a global lock is considered more severe than any global block.
+ *
+ * @type {string[][]}
+ */
+LinkMarker.EXCLUSIVE_CLASS_GROUPS = [
+	['mbl-blocked-indef', 'mbl-blocked-temp', 'mbl-blocked-partial'],
+	['mbl-globally-locked', 'mbl-globally-blocked-indef', 'mbl-globally-blocked-temp'],
+];
+/**
+ * Units for elapsed time formatting, from largest to smallest.
+ *
+ * * `msgKey` - The message key for the unit.
+ * * `seconds` - The length of the unit in seconds.
+ * * `withNext` - Whether the next smaller unit may follow this one (e.g., "1 year 9 months").
+ *
+ * A month is defined as 1/12 of a year so that the month count after a year never reaches 12.
+ *
+ * @type {{ msgKey: keyof Messages; seconds: number; withNext: boolean; }[]}
+ */
+LinkMarker.TIME_UNITS = [
+	{ msgKey: 'tooltip-duration-years', seconds: 365 * 24 * 60 * 60, withNext: true },
+	{ msgKey: 'tooltip-duration-months', seconds: 365 * 24 * 60 * 60 / 12, withNext: true },
+	{ msgKey: 'tooltip-duration-days', seconds: 24 * 60 * 60, withNext: true },
+	{ msgKey: 'tooltip-duration-hours', seconds: 60 * 60, withNext: true },
+	{ msgKey: 'tooltip-duration-minutes', seconds: 60, withNext: false },
+	{ msgKey: 'tooltip-duration-seconds', seconds: 1, withNext: false },
+];
 
 function nonwritePost() {
 	return {
@@ -1869,14 +2584,17 @@ function filterSet(set, predicate) {
 /**
  * @typedef {import('./window/MarkBLocked.d.ts').ConstructorConfig} ConstructorConfig
  * @typedef {import('./window/MarkBLocked.d.ts').UserOptions} UserOptions
+ * @typedef {import('./window/MarkBLocked.d.ts').MediaWikiMessages} MediaWikiMessages
  * @typedef {import('./window/MarkBLocked.d.ts').Messages} Messages
  * @typedef {import('./window/MarkBLocked.d.ts').Initializer} Initializer
- * @typedef {import('./window/MarkBLocked.d.ts').CacheValidator} CacheValidator
  * @typedef {import('./window/MarkBLocked.d.ts').SpecialPageAliases} SpecialPageAliases
  * @typedef {import('./window/MarkBLocked.d.ts').LinkRegex} LinkRegex
  * @typedef {import('./window/MarkBLocked.d.ts').ApiResponse} ApiResponse
  * @typedef {import('./window/MarkBLocked.d.ts').ApiResponseQueryListBlocks} ApiResponseQueryListBlocks
+ * @typedef {import('./window/MarkBLocked.d.ts').ApiResponseQueryListBlocksRestrictions} ApiResponseQueryListBlocksRestrictions
  * @typedef {import('./window/MarkBLocked.d.ts').ApiResponseQueryListGlobalblocks} ApiResponseQueryListGlobalblocks
+ * @typedef {import('./window/MarkBLocked.d.ts').ApiResponseQueryListLogevents} ApiResponseQueryListLogevents
+ * @typedef {import('./window/MarkBLocked.d.ts').DateFormatters} DateFormatters
  */
 
 return MarkBLocked;
