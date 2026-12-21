@@ -2,7 +2,7 @@
  * MarkBLocked-core
  *
  * @author [[User:Dragoniez]]
- * @version 3.4.0
+ * @version 3.4.1
  *
  * @see https://ja.wikipedia.org/wiki/MediaWiki:Gadget-MarkBLocked-core.css – Style sheet
  * @see https://ja.wikipedia.org/wiki/MediaWiki:Gadget-MarkBLocked.js – Loader module
@@ -26,7 +26,7 @@
 // const MarkBLocked = (() => {
 module.exports = (() => {
 
-const VERSION = '3.4.0';
+const VERSION = '3.4.1';
 
 const wgNamespaceNumber = mw.config.get('wgNamespaceNumber');
 const wgCanonicalSpecialPageName = mw.config.get('wgCanonicalSpecialPageName') || '';
@@ -1512,6 +1512,7 @@ class MarkBLocked {
 				const markerData = {
 					className: 'mbl-globally-locked',
 					tooltip: this.msg('tooltip-global-locked-nodetails').plain(),
+					timestamp: null,
 				};
 				markedUser = LinkMarker.applyMarkup(userLinks, username, markerData);
 			} else {
@@ -2117,10 +2118,10 @@ class LinkMarker {
 			tooltipClass: 'mbl-tooltip',
 			items: '.mbl-userlink[data-mbl-tooltip]',
 			content: /** @this {HTMLAnchorElement} */ function () {
-				const tt = this.dataset.mblTooltip;
-				if (tt) {
+				const entries = LinkMarker.getTooltipEntries(this);
+				if (entries.length) {
 					return $('<ul>').append(
-						tt.split('\n').map((line) => $('<li>').text(line))
+						entries.map(({ text }) => $('<li>').text(text))
 					);
 				}
 			},
@@ -2201,7 +2202,11 @@ class LinkMarker {
 	}
 
 	/**
-	 * @typedef {{ className: string; tooltip: string; }} MarkerData
+	 * @typedef {object} MarkerData
+	 * @property {string} className The marker class to apply.
+	 * @property {string} tooltip The tooltip text.
+	 * @property {?string} timestamp When the block or lock was placed, used to order tooltip lines.
+	 * `null` if unknown.
 	 */
 	/**
 	 * @param {object} data
@@ -2266,7 +2271,7 @@ class LinkMarker {
 			.params([by, expiryText, since, reasonText, restrictionText, range])
 			.text();
 
-		return { className, tooltip };
+		return { className, tooltip, timestamp };
 	}
 
 	/**
@@ -2420,7 +2425,8 @@ class LinkMarker {
 	/**
 	 * Applies markup to all anchors associated with the given username.
 	 *
-	 * Adds the marker class to each link (see {@link LinkMarker.applyMarkerClasses}) and appends the tooltip text.
+	 * Adds the marker class to each link (see {@link applyMarkerClasses}) and adds the
+	 * tooltip text in order of priority (see {@link getSortKey}).
 	 *
 	 * @param {UserLinks} userLinks
 	 * @param {string} userName
@@ -2434,41 +2440,95 @@ class LinkMarker {
 			return null;
 		}
 
-		const className = markerData.className;
-		const tooltip = markerData.tooltip.replace(/\n/g, ' ').trim();
+		const { className, timestamp } = markerData;
+		/** @type {TooltipEntry} */
+		const entry = {
+			key: LinkMarker.getSortKey(className, timestamp),
+			text: markerData.tooltip.replace(/\n/g, ' ').trim(),
+		};
 
 		for (const link of links) {
 			LinkMarker.applyMarkerClasses(className, link);
 
-			const current = link.dataset.mblTooltip;
-			link.dataset.mblTooltip = current ? current + '\n' + tooltip : tooltip;
+			const entries = LinkMarker.getTooltipEntries(link);
+			// Skip duplicates, e.g., when the same link is processed again
+			if (!entries.some(({ text }) => text === entry.text)) {
+				entries.push(entry);
+				entries.sort((a, b) => {
+					// Sort lexicographically
+					const aKey = a.key;
+					const bKey = b.key;
+					const len = Math.min(aKey.length, bKey.length);
+					for (let i = 0; i < len; i++) {
+						if (aKey[i] !== bKey[i]) {
+							return aKey[i] - bKey[i];
+						}
+					}
+					return aKey.length - bKey.length;
+				});
+			}
+			link.dataset.mblTooltip = JSON.stringify(entries);
 		}
 
 		return userName;
 	}
 
 	/**
+	 * @typedef {object} TooltipEntry
+	 * @property {number[]} key The sort key from {@link LinkMarker.getSortKey}.
+	 * @property {string} text The tooltip text.
+	 */
+	/**
+	 * Gets the tooltip entries stored in the `data-mbl-tooltip` attribute of a link.
+	 *
+	 * @param {HTMLAnchorElement} link
+	 * @returns {TooltipEntry[]} The entries in order of priority, or an empty array if there are none.
+	 * @private
+	 */
+	static getTooltipEntries(link) {
+		const data = link.dataset.mblTooltip;
+		if (!data) {
+			return [];
+		}
+		try {
+			const entries = JSON.parse(data);
+			return Array.isArray(entries) ? entries : [];
+		} catch (_) {
+			return [];
+		}
+	}
+
+	/**
+	 * Gets a sort key that determines the order of tooltip lines on a link.
+	 *
+	 * Lines are ordered by:
+	 * 1. The group of the marker class in {@link EXCLUSIVE_CLASS_GROUPS}.
+	 * 2. The severity of the marker class within that group, the most severe first.
+	 * 3. The timestamp of the block or lock, the newest first.
+	 *
+	 * @param {string} className
+	 * @param {?string} timestamp
+	 * @returns {number[]}
+	 * @private
+	 */
+	static getSortKey(className, timestamp) {
+		const groups = LinkMarker.EXCLUSIVE_CLASS_GROUPS;
+		let groupIndex = groups.findIndex((group) => group.includes(className));
+		let rank = 0;
+		if (groupIndex === -1) {
+			groupIndex = groups.length; // Unknown classes come last
+		} else {
+			rank = groups[groupIndex].indexOf(className);
+		}
+		const time = (timestamp && Date.parse(timestamp)) || 0;
+		return [groupIndex, rank, -time];
+	}
+
+	/**
 	 * Applies a marker class to the given link, resolving conflicts with existing marker classes.
 	 *
-	 * Classes in the same group of {@link LinkMarker.EXCLUSIVE_CLASS_GROUPS} are mutually exclusive:
-	 * only the most severe one is kept. Classes outside these groups are simply added. The styles
-	 * of the marker classes are defined as follows:
-	 *
-	 * * mbl-blocked-indef
-	 *   * opacity: 0.6;
-	 *   * text-decoration: line-through double;
-	 * * mbl-blocked-temp
-	 *   * text-decoration: line-through;
-	 * * mbl-blocked-partial
-	 *   * text-decoration: underline dotted;
-	 * * mbl-globally-locked
-	 *   * opacity: 0.6;
-	 *   * border-bottom: red double;
-	 * * mbl-globally-blocked-indef
-	 *   * opacity: 0.6;
-	 *   * border-bottom: 2px red dashed;
-	 * * mbl-globally-blocked-temp
-	 *   * border-bottom: 2px red dashed;
+	 * Classes in the same group of {@link EXCLUSIVE_CLASS_GROUPS} are mutually exclusive: only
+	 * the most severe one is kept. Classes outside these groups are simply added.
 	 *
 	 * @param {string} className
 	 * @param {HTMLAnchorElement} link
