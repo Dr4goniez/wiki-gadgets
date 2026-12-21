@@ -2,7 +2,7 @@
  * MarkBLocked-core
  *
  * @author [[User:Dragoniez]]
- * @version 3.4.3
+ * @version 3.4.4
  *
  * @see https://ja.wikipedia.org/wiki/MediaWiki:Gadget-MarkBLocked-core.css – Style sheet
  * @see https://ja.wikipedia.org/wiki/MediaWiki:Gadget-MarkBLocked.js – Loader module
@@ -26,7 +26,7 @@
 // const MarkBLocked = (() => {
 module.exports = (() => {
 
-const VERSION = '3.4.3';
+const VERSION = '3.4.4';
 
 const wgNamespaceNumber = mw.config.get('wgNamespaceNumber');
 const wgCanonicalSpecialPageName = mw.config.get('wgCanonicalSpecialPageName') || '';
@@ -1489,7 +1489,7 @@ class MarkBLocked {
 				const { user, comment, timestamp } = log;
 
 				const by = user !== undefined ? user : null;
-				const reason = comment !== undefined ? comment : this.msg('tooltip-reasonhidden').plain();
+				const reason = comment !== undefined ? comment : null;
 
 				const markerData = this.linkMarker.createMarkerData({
 					domain: 'global',
@@ -2198,7 +2198,7 @@ class LinkMarker {
 	 * @param {?string} data.by `null` if the username is hidden
 	 * @param {?string} data.expiry `null` for global locks
 	 * @param {string} data.timestamp
-	 * @param {string} data.reason
+	 * @param {?string} data.reason `null` if the reason is hidden
 	 * @param {ApiResponseQueryListBlocksRestrictions} [data.restrictions]
 	 * @param {string} [data.range]
 	 * @returns {MarkerData}
@@ -2242,7 +2242,9 @@ class LinkMarker {
 			? this.msg('tooltip-expiry-indefinite').plain()
 			: this.msg('tooltip-expiry-temporary', this.formatDate(expiry)).plain();
 		// Wikilinks in the reason are kept, to be rendered as links in the tooltip
-		const reasonText = reason ? `: ${reason}` : '';
+		const reasonText = reason === null
+			? `: ${this.msg('tooltip-reasonhidden').plain()}`
+			: reason ? `: ${reason}` : '';
 		const since = this.formatRelativeTime(timestamp);
 		const restrictionText = restrictions && this.formatRestrictions(restrictions);
 
