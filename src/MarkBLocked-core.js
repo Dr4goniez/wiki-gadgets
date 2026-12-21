@@ -2,7 +2,7 @@
  * MarkBLocked-core
  *
  * @author [[User:Dragoniez]]
- * @version 3.4.1
+ * @version 3.4.2
  *
  * @see https://ja.wikipedia.org/wiki/MediaWiki:Gadget-MarkBLocked-core.css – Style sheet
  * @see https://ja.wikipedia.org/wiki/MediaWiki:Gadget-MarkBLocked.js – Loader module
@@ -26,7 +26,7 @@
 // const MarkBLocked = (() => {
 module.exports = (() => {
 
-const VERSION = '3.4.1';
+const VERSION = '3.4.2';
 
 const wgNamespaceNumber = mw.config.get('wgNamespaceNumber');
 const wgCanonicalSpecialPageName = mw.config.get('wgCanonicalSpecialPageName') || '';
@@ -1046,7 +1046,6 @@ class MarkBLocked {
 		});
 
 		// Create a batch array for additional markup
-		const rSubnet = /\/(\d+)$/;
 		const /** @type {BatchObject[]} */ batchArray = [];
 
 		if (blockedUsers && this.options.rangeblocks) {
@@ -1060,26 +1059,12 @@ class MarkBLocked {
 						bkprop: 'user|by|timestamp|expiry|reason|flags|restrictions',
 					},
 					callback: (res) => {
-						// An IP may have multiple blocks
 						const blocks = (res && res.query && res.query.blocks) || [];
 
-						/** @type {?ApiResponseQueryListBlocks} */
-						let narrowestBlock = null;
-						for (const block of blocks) {
-							if (narrowestBlock === null) {
-								narrowestBlock = block;
-								continue;
+						for (const { user, by, expiry, timestamp, reason, partial, restrictions } of blocks) {
+							if (!user) {
+								continue; // Autoblocks have no target name (not expected for bkip)
 							}
-							let m;
-							const lastRange = (m = narrowestBlock.user.match(rSubnet)) !== null ? parseInt(m[1]) : 128;
-							const thisRange = (m = block.user.match(rSubnet)) !== null ? parseInt(m[1]) : 128;
-							if (thisRange > lastRange) { // e.g., /24 is narrower than /23
-								narrowestBlock = block;
-							}
-						}
-
-						if (narrowestBlock !== null) {
-							const { user, by, expiry, timestamp, reason, partial, restrictions } = narrowestBlock;
 							const markerData = this.linkMarker.createMarkerData({
 								domain: 'local',
 								by,
@@ -1087,7 +1072,7 @@ class MarkBLocked {
 								timestamp,
 								reason,
 								restrictions: LinkMarker.normalizeRestrictions(partial, restrictions),
-								range: (rSubnet.test(user) && mw.util.prettifyIP(user)) || undefined,
+								range: LinkMarker.getRangeFromTarget(user),
 							});
 							LinkMarker.applyMarkup(userLinks, ip, markerData);
 						}
@@ -1108,27 +1093,11 @@ class MarkBLocked {
 					callback: (res) => {
 						const globalblocks = (res && res.query && res.query.globalblocks) || [];
 
-						/** @type {?ApiResponseQueryListGlobalblocks} */
-						let narrowestBlock = null;
-						for (const block of globalblocks) {
+						for (const { target, by, expiry, timestamp, reason, localstatus } of globalblocks) {
 							// Skip global blocks that are locally disabled on this wiki
-							if (block.localstatus === 'disabled') {
+							if (localstatus === 'disabled') {
 								continue;
 							}
-							if (narrowestBlock === null) {
-								narrowestBlock = block;
-								continue;
-							}
-							let m;
-							const lastRange = (m = narrowestBlock.target.match(rSubnet)) !== null ? parseInt(m[1]) : 128;
-							const thisRange = (m = block.target.match(rSubnet)) !== null ? parseInt(m[1]) : 128;
-							if (thisRange > lastRange) {
-								narrowestBlock = block;
-							}
-						}
-
-						if (narrowestBlock !== null) {
-							const { target, by, expiry, timestamp, reason } = narrowestBlock;
 							const markerData = this.linkMarker.createMarkerData({
 								domain: 'global',
 								by,
@@ -1136,7 +1105,7 @@ class MarkBLocked {
 								timestamp,
 								reason,
 								restrictions: undefined,
-								range: (rSubnet.test(target) && mw.util.prettifyIP(target)) || undefined,
+								range: LinkMarker.getRangeFromTarget(target),
 							});
 							LinkMarker.applyMarkup(userLinks, ip, markerData);
 						}
@@ -2351,6 +2320,20 @@ class LinkMarker {
 	}
 
 	/**
+	 * Gets the IP range from the target of a block, for use as the `range` parameter of
+	 * {@link createMarkerData}.
+	 *
+	 * @param {string} target The target of a block.
+	 * @returns {string | undefined} The prettified CIDR if the target is an IP range, or else `undefined`.
+	 */
+	static getRangeFromTarget(target) {
+		if (!/\/\d+$/.test(target)) {
+			return undefined;
+		}
+		return mw.util.prettifyIP(target) || undefined;
+	}
+
+	/**
 	 * Converts partial block restrictions to a human-readable string.
 	 *
 	 * If any message or namespace name required for this is unavailable (e.g., because it failed to load),
@@ -2652,7 +2635,6 @@ function filterSet(set, predicate) {
  * @typedef {import('./window/MarkBLocked.d.ts').ApiResponse} ApiResponse
  * @typedef {import('./window/MarkBLocked.d.ts').ApiResponseQueryListBlocks} ApiResponseQueryListBlocks
  * @typedef {import('./window/MarkBLocked.d.ts').ApiResponseQueryListBlocksRestrictions} ApiResponseQueryListBlocksRestrictions
- * @typedef {import('./window/MarkBLocked.d.ts').ApiResponseQueryListGlobalblocks} ApiResponseQueryListGlobalblocks
  * @typedef {import('./window/MarkBLocked.d.ts').ApiResponseQueryListLogevents} ApiResponseQueryListLogevents
  * @typedef {import('./window/MarkBLocked.d.ts').DateFormatters} DateFormatters
  */

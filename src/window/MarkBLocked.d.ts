@@ -325,7 +325,7 @@ interface ApiResponseQueryListBlocksPages {
 	title: string;
 }
 
-export interface ApiResponseQueryListGlobalblocks {
+interface ApiResponseQueryListGlobalblocks {
 	// bgprop=id
 	// id: string;
 	// bgprop=target
