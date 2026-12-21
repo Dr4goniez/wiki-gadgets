@@ -106,6 +106,10 @@ export interface Messages {
 	'tooltip-local-direct-blocked-partial': string;
 	'tooltip-local-range-blocked-sitewide': string;
 	'tooltip-local-range-blocked-partial': string;
+	'tooltip-local-direct-blocked-deferred-sitewide': string;
+	'tooltip-local-direct-blocked-deferred-partial': string;
+	'tooltip-local-range-blocked-deferred-sitewide': string;
+	'tooltip-local-range-blocked-deferred-partial': string;
 	'tooltip-global-direct-blocked': string;
 	'tooltip-global-range-blocked': string;
 	'tooltip-global-locked': string;

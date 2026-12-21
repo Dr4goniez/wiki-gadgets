@@ -78,6 +78,12 @@ body a.mbl-blocked-partial {
 	text-decoration-line: underline;
 	text-decoration-style: dotted;
 }
+/* Yield to global block and lock markers, which also underline the link */
+body a.mbl-blocked-deferred:not(.mbl-globally-locked):not(.mbl-globally-blocked-indef):not(.mbl-globally-blocked-temp) {
+	text-decoration-thickness: 1px;
+	text-decoration-line: underline;
+	text-decoration-style: wavy;
+}
 
 /**
  * Classes for globally (b)locked users. These classes are mutually exclusive.

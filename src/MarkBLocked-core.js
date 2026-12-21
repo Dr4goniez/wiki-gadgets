@@ -2,7 +2,7 @@
  * MarkBLocked-core
  *
  * @author [[User:Dragoniez]]
- * @version 3.4.4
+ * @version 3.5.0
  *
  * @see https://ja.wikipedia.org/wiki/MediaWiki:Gadget-MarkBLocked-core.css – Style sheet
  * @see https://ja.wikipedia.org/wiki/MediaWiki:Gadget-MarkBLocked.js – Loader module
@@ -26,7 +26,7 @@
 // const MarkBLocked = (() => {
 module.exports = (() => {
 
-const VERSION = '3.4.4';
+const VERSION = '3.5.0';
 
 const wgNamespaceNumber = mw.config.get('wgNamespaceNumber');
 const wgCanonicalSpecialPageName = mw.config.get('wgCanonicalSpecialPageName') || '';
@@ -1061,7 +1061,7 @@ class MarkBLocked {
 					callback: (res) => {
 						const blocks = (res && res.query && res.query.blocks) || [];
 
-						for (const { user, by, expiry, timestamp, reason, partial, restrictions } of blocks) {
+						for (const { user, by, expiry, timestamp, reason, partial, restrictions, deferred } of blocks) {
 							if (!user) {
 								continue; // Autoblocks have no target name (not expected for bkip)
 							}
@@ -1073,6 +1073,7 @@ class MarkBLocked {
 								reason,
 								restrictions: LinkMarker.normalizeRestrictions(partial, restrictions),
 								range: LinkMarker.getRangeFromTarget(user),
+								deferred: !!deferred,
 							});
 							LinkMarker.applyMarkup(userLinks, ip, markerData);
 						}
@@ -1305,7 +1306,7 @@ class MarkBLocked {
 			const /** @type {Set<string>} */ ret = new Set();
 			const blocks = (res && res.query && res.query.blocks) || [];
 
-			for (const { user, by, timestamp, expiry, reason, partial, restrictions } of blocks) {
+			for (const { user, by, timestamp, expiry, reason, partial, restrictions, deferred } of blocks) {
 				const markerData = this.linkMarker.createMarkerData({
 					domain: 'local',
 					by,
@@ -1314,6 +1315,7 @@ class MarkBLocked {
 					reason,
 					restrictions: LinkMarker.normalizeRestrictions(partial, restrictions),
 					range: undefined,
+					deferred: !!deferred,
 				});
 
 				const markedUser = LinkMarker.applyMarkup(userLinks, user, markerData);
@@ -1997,11 +1999,15 @@ I18n.i18n = {
 		'tooltip-nonediting-actions': 'specified non-editing actions',
 		'tooltip-restrictions-unknown': 'specific pages, namespaces, or actions',
 		'tooltip-local-direct-blocked-sitewide': 'Blocked ($2) by $1 ($3)$4',
-		'tooltip-local-direct-blocked-partial': 'Partially blocked from $5 ($2) by $1 ($3)$4',
-		'tooltip-local-range-blocked-sitewide': 'Blocked in range $6 ($2) by $1 ($3)$4',
-		'tooltip-local-range-blocked-partial': 'Partially blocked in range $6 from $5 ($2) by $1 ($3)$4',
+		'tooltip-local-direct-blocked-partial': 'Partially blocked ($2) from $5 by $1 ($3)$4',
+		'tooltip-local-range-blocked-sitewide': 'Blocked ($2) in range $6 by $1 ($3)$4',
+		'tooltip-local-range-blocked-partial': 'Partially blocked ($2) in range $6 from $5 by $1 ($3)$4',
+		'tooltip-local-direct-blocked-deferred-sitewide': 'Deferred-blocked ($2) by $1 ($3)$4',
+		'tooltip-local-direct-blocked-deferred-partial': 'Deferred-blocked (partial, $2) from $5 by $1 ($3)$4',
+		'tooltip-local-range-blocked-deferred-sitewide': 'Deferred-blocked ($2) in range $6 by $1 ($3)$4',
+		'tooltip-local-range-blocked-deferred-partial': 'Deferred-blocked (partial, $2) in range $6 from $5 by $1 ($3)$4',
 		'tooltip-global-direct-blocked': 'Globally blocked ($2) by $1 ($3)$4',
-		'tooltip-global-range-blocked': 'Globally blocked in range $6 ($2) by $1 ($3)$4',
+		'tooltip-global-range-blocked': 'Globally blocked ($2) in range $6 by $1 ($3)$4',
 		'tooltip-global-locked': 'Globally locked by $1 ($3)$4',
 		'tooltip-global-locked-nodetails': 'Globally locked (details unavailable)',
 	},
@@ -2042,14 +2048,18 @@ I18n.i18n = {
 		'tooltip-reasonhidden': '(理由は除去されています)',
 		'tooltip-nonediting-actions': '特定の非編集操作',
 		'tooltip-restrictions-unknown': '特定のページ、名前空間、または操作',
-		'tooltip-local-direct-blocked-sitewide': 'ブロック中 ($2); 対処者: $1 ($3)$4',
-		'tooltip-local-direct-blocked-partial': '部分ブロック中 ($2; $5); 対処者: $1 ($3)$4',
-		'tooltip-local-range-blocked-sitewide': 'ブロック中 ($2); レンジ: $6; 対処者: $1 ($3)$4',
-		'tooltip-local-range-blocked-partial': '部分ブロック中 ($2; $5); レンジ: $6; 対処者: $1 ($3)$4',
-		'tooltip-global-direct-blocked': 'グローバルブロック中 ($2); 対処者: $1 ($3)$4',
-		'tooltip-global-range-blocked': 'グローバルブロック中 ($2); レンジ: $6; 対処者: $1 ($3)$4',
-		'tooltip-global-locked': 'グローバルロック中; 対処者: $1 ($3)$4',
-		'tooltip-global-locked-nodetails': 'グローバルロック中 (詳細不明)',
+		'tooltip-local-direct-blocked-sitewide': 'ブロック ($2); 対処者: $1 ($3)$4',
+		'tooltip-local-direct-blocked-partial': '部分ブロック ($2; $5); 対処者: $1 ($3)$4',
+		'tooltip-local-range-blocked-sitewide': 'ブロック ($2); レンジ: $6; 対処者: $1 ($3)$4',
+		'tooltip-local-range-blocked-partial': '部分ブロック ($2; $5); レンジ: $6; 対処者: $1 ($3)$4',
+		'tooltip-local-direct-blocked-deferred-sitewide': '遅延ブロック ($2); 対処者: $1 ($3)$4',
+		'tooltip-local-direct-blocked-deferred-partial': '遅延部分ブロック ($2; $5); 対処者: $1 ($3)$4',
+		'tooltip-local-range-blocked-deferred-sitewide': '遅延ブロック ($2); レンジ: $6; 対処者: $1 ($3)$4',
+		'tooltip-local-range-blocked-deferred-partial': '遅延部分ブロック ($2; $5); レンジ: $6; 対処者: $1 ($3)$4',
+		'tooltip-global-direct-blocked': 'グローバルブロック ($2); 対処者: $1 ($3)$4',
+		'tooltip-global-range-blocked': 'グローバルブロック ($2); レンジ: $6; 対処者: $1 ($3)$4',
+		'tooltip-global-locked': 'グローバルロック; 対処者: $1 ($3)$4',
+		'tooltip-global-locked-nodetails': 'グローバルロック (詳細不明)',
 	},
 };
 
@@ -2201,9 +2211,10 @@ class LinkMarker {
 	 * @param {?string} data.reason `null` if the reason is hidden
 	 * @param {ApiResponseQueryListBlocksRestrictions} [data.restrictions]
 	 * @param {string} [data.range]
+	 * @param {boolean} [data.deferred] Whether the block is a deferred block (MW 1.48+)
 	 * @returns {MarkerData}
 	 */
-	createMarkerData({ domain, by, expiry, timestamp, reason, restrictions, range }) {
+	createMarkerData({ domain, by, expiry, timestamp, reason, restrictions, range, deferred = false }) {
 		let indef;
 		if (expiry === null) {
 			indef = null;
@@ -2227,6 +2238,17 @@ class LinkMarker {
 			}
 			className = indef ? 'mbl-globally-blocked-indef' : 'mbl-globally-blocked-temp';
 			tooltipMsg = range ? 'tooltip-global-range-blocked' : 'tooltip-global-direct-blocked';
+		} else if (deferred) {
+			className = 'mbl-blocked-deferred';
+			if (restrictions) {
+				tooltipMsg = range
+					? 'tooltip-local-range-blocked-deferred-partial'
+					: 'tooltip-local-direct-blocked-deferred-partial';
+			} else {
+				tooltipMsg = range
+					? 'tooltip-local-range-blocked-deferred-sitewide'
+					: 'tooltip-local-direct-blocked-deferred-sitewide';
+			}
 		} else if (restrictions) {
 			className = 'mbl-blocked-partial';
 			tooltipMsg = range ? 'tooltip-local-range-blocked-partial' : 'tooltip-local-direct-blocked-partial';
@@ -2631,13 +2653,14 @@ LinkMarker.TOOLTIP_CLOSE_DELAY = 200;
 /**
  * Groups of mutually exclusive marker classes, ordered from most to least severe.
  *
- * A sitewide temporary block is considered more severe than an indefinite partial block, and
- * a global lock is considered more severe than any global block.
+ * A sitewide temporary block is considered more severe than an indefinite partial block,
+ * a deferred block that has yet to take effect is considered less severe than any enforced
+ * block, and a global lock is considered more severe than any global block.
  *
  * @type {string[][]}
  */
 LinkMarker.EXCLUSIVE_CLASS_GROUPS = [
-	['mbl-blocked-indef', 'mbl-blocked-temp', 'mbl-blocked-partial'],
+	['mbl-blocked-indef', 'mbl-blocked-temp', 'mbl-blocked-partial', 'mbl-blocked-deferred'],
 	['mbl-globally-locked', 'mbl-globally-blocked-indef', 'mbl-globally-blocked-temp'],
 ];
 /**
