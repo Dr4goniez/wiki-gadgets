@@ -42,6 +42,13 @@
 .mbl-tooltip ul {
 	margin-top: 0;
 }
+/* Override `.ui-widget-content a` of the jQuery UI theme, which renders links like plain text */
+.mbl-tooltip a {
+	color: var(--color-progressive, #36c);
+}
+.mbl-tooltip a:visited {
+	color: var(--color-visited, #6a60b0);
+}
 
 /**
  * General

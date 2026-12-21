@@ -2,7 +2,7 @@
  * MarkBLocked-core
  *
  * @author [[User:Dragoniez]]
- * @version 3.4.2
+ * @version 3.4.3
  *
  * @see https://ja.wikipedia.org/wiki/MediaWiki:Gadget-MarkBLocked-core.css – Style sheet
  * @see https://ja.wikipedia.org/wiki/MediaWiki:Gadget-MarkBLocked.js – Loader module
@@ -26,7 +26,7 @@
 // const MarkBLocked = (() => {
 module.exports = (() => {
 
-const VERSION = '3.4.2';
+const VERSION = '3.4.3';
 
 const wgNamespaceNumber = mw.config.get('wgNamespaceNumber');
 const wgCanonicalSpecialPageName = mw.config.get('wgCanonicalSpecialPageName') || '';
@@ -974,8 +974,8 @@ class MarkBLocked {
 						$el.removeClass(mblClasses.map((el) => el.trim()).join(' '));
 					}
 
-					// Remove tooltip text; the delegated tooltip widget no longer matches this link
-					delete this.dataset.mblTooltip;
+					// Remove the tooltip; the delegated tooltip widget no longer matches this link
+					LinkMarker.removeTooltipEntries(/** @type {HTMLAnchorElement} */ (this));
 				});
 			} else {
 				icon = 'unLock';
@@ -1480,7 +1480,7 @@ class MarkBLocked {
 			if (log === null) {
 				const markerData = {
 					className: 'mbl-globally-locked',
-					tooltip: this.msg('tooltip-global-locked-nodetails').plain(),
+					html: this.msg('tooltip-global-locked-nodetails').escaped(),
 					timestamp: null,
 				};
 				markedUser = LinkMarker.applyMarkup(userLinks, username, markerData);
@@ -1488,7 +1488,7 @@ class MarkBLocked {
 				// `user` and `comment` may be missing if hidden from the client
 				const { user, comment, timestamp } = log;
 
-				const by = user !== undefined ? user : this.msg('tooltip-usernamehidden').plain();
+				const by = user !== undefined ? user : null;
 				const reason = comment !== undefined ? comment : this.msg('tooltip-reasonhidden').plain();
 
 				const markerData = this.linkMarker.createMarkerData({
@@ -1887,22 +1887,6 @@ class I18n {
 	}
 
 	/**
-	 * Strips [[wikilink]] markup from a string, keeping the display text of each link.
-	 *
-	 * @param {string} str
-	 * @returns {string}
-	 */
-	static stripWikilinks(str) {
-		const regex = /\[\[([^|\]]+)(?:\|([^\]]+))?\]\]/g;
-		let ret = str;
-		let m;
-		while ((m = regex.exec(str))) {
-			ret = ret.replace(m[0], m[2] || m[1]);
-		}
-		return ret;
-	}
-
-	/**
 	 * Takes a list of strings and builds a locale-friendly comma-separated list, using the local
 	 * comma-separator message. The last two strings are chained with an "and".
 	 *
@@ -2002,12 +1986,12 @@ I18n.i18n = {
 		'tooltip-timeago': '$1 ago',
 		'tooltip-timeago-now': 'just now',
 		'tooltip-duration-pair': '$1 $2',
-		'tooltip-duration-years': '{{PLURAL:$1|$1 year|$1 years}}',
-		'tooltip-duration-months': '{{PLURAL:$1|$1 month|$1 months}}',
-		'tooltip-duration-days': '{{PLURAL:$1|$1 day|$1 days}}',
-		'tooltip-duration-hours': '{{PLURAL:$1|$1 hour|$1 hours}}',
-		'tooltip-duration-minutes': '{{PLURAL:$1|$1 minute|$1 minutes}}',
-		'tooltip-duration-seconds': '{{PLURAL:$1|$1 second|$1 seconds}}',
+		'tooltip-duration-years': '$1 {{PLURAL:$1|year|years}}',
+		'tooltip-duration-months': '$1 {{PLURAL:$1|month|months}}',
+		'tooltip-duration-days': '$1 {{PLURAL:$1|day|days}}',
+		'tooltip-duration-hours': '$1 {{PLURAL:$1|hour|hours}}',
+		'tooltip-duration-minutes': '$1 {{PLURAL:$1|minute|minutes}}',
+		'tooltip-duration-seconds': '$1 {{PLURAL:$1|second|seconds}}',
 		'tooltip-usernamehidden': '(username hidden)',
 		'tooltip-reasonhidden': '(reason hidden)',
 		'tooltip-nonediting-actions': 'specified non-editing actions',
@@ -2081,16 +2065,47 @@ class LinkMarker {
 	 * @requires jquery.ui
 	 */
 	static initTooltip() {
-		$.widget('mbl.mblTooltip', $.ui.tooltip, {});
+		const baseClose = $.ui.tooltip.prototype.close;
+		$.widget('mbl.mblTooltip', $.ui.tooltip, {
+			/**
+			 * Delays closing a tooltip on `mouseleave`, and cancels it if the pointer has moved
+			 * onto the tooltip or back onto the link by then.
+			 *
+			 * @param {JQuery.TriggeredEvent} [event]
+			 * @this {any}
+			 */
+			close(event) {
+				const link = event && event.type === 'mouseleave' && event.currentTarget;
+				if (!(link instanceof HTMLElement)) {
+					return baseClose.call(this, event);
+				}
+				// Create a new event because the properties of the original one may change after dispatch
+				const closeEvent = $.Event('mouseleave', { currentTarget: link });
+
+				setTimeout(() => {
+					if (link.matches(':hover')) {
+						return; // Back on the link; its `mouseleave` handler is still bound
+					}
+					const hoveredTooltip = document.querySelector('.mbl-tooltip:hover');
+					if (hoveredTooltip) {
+						$(hoveredTooltip).one('mouseleave', () => this.close(closeEvent));
+						return;
+					}
+					baseClose.call(this, closeEvent);
+				}, LinkMarker.TOOLTIP_CLOSE_DELAY);
+			},
+		});
+
 		/** @type {JQuery & { mblTooltip(options: JQueryUI.TooltipOptions): JQuery }} */
 		($(document.body)).mblTooltip({
 			tooltipClass: 'mbl-tooltip',
-			items: '.mbl-userlink[data-mbl-tooltip]',
+			items: '.mbl-has-tooltip',
 			content: /** @this {HTMLAnchorElement} */ function () {
 				const entries = LinkMarker.getTooltipEntries(this);
 				if (entries.length) {
 					return $('<ul>').append(
-						entries.map(({ text }) => $('<li>').text(text))
+						// The HTML is built by `wikilinksToHtml` from escaped text
+						entries.map(({ html }) => $('<li>').html(html))
 					);
 				}
 			},
@@ -2173,14 +2188,14 @@ class LinkMarker {
 	/**
 	 * @typedef {object} MarkerData
 	 * @property {string} className The marker class to apply.
-	 * @property {string} tooltip The tooltip text.
+	 * @property {string} html The tooltip line, as safe HTML (see {@link wikilinksToHtml}).
 	 * @property {?string} timestamp When the block or lock was placed, used to order tooltip lines.
 	 * `null` if unknown.
 	 */
 	/**
 	 * @param {object} data
 	 * @param {'local' | 'global'} data.domain
-	 * @param {string} data.by
+	 * @param {?string} data.by `null` if the username is hidden
 	 * @param {?string} data.expiry `null` for global locks
 	 * @param {string} data.timestamp
 	 * @param {string} data.reason
@@ -2220,11 +2235,14 @@ class LinkMarker {
 			tooltipMsg = range ? 'tooltip-local-range-blocked-sitewide' : 'tooltip-local-direct-blocked-sitewide';
 		}
 
+		// Rendered as a link by `wikilinksToHtml`
+		const byText = by !== null ? `[[User:${by}|${by}]]` : this.msg('tooltip-usernamehidden').plain();
 		const expiryText = indef === null ? undefined :
 			indef
 			? this.msg('tooltip-expiry-indefinite').plain()
 			: this.msg('tooltip-expiry-temporary', this.formatDate(expiry)).plain();
-		const reasonText = reason ? `: ${I18n.stripWikilinks(reason)}` : '';
+		// Wikilinks in the reason are kept, to be rendered as links in the tooltip
+		const reasonText = reason ? `: ${reason}` : '';
 		const since = this.formatRelativeTime(timestamp);
 		const restrictionText = restrictions && this.formatRestrictions(restrictions);
 
@@ -2237,10 +2255,63 @@ class LinkMarker {
 		 * * `$6` - Range-block target
 		 */
 		const tooltip = this.msg(tooltipMsg)
-			.params([by, expiryText, since, reasonText, restrictionText, range])
+			.params([byText, expiryText, since, reasonText, restrictionText, range])
 			.text();
 
-		return { className, tooltip, timestamp };
+		// Global blocks and locks are placed on the central wiki, so their links point there
+		const html = LinkMarker.wikilinksToHtml(tooltip.replace(/\n/g, ' ').trim(), isGlobal);
+
+		return { className, html, timestamp };
+	}
+
+	/**
+	 * Converts plain text to HTML, rendering `[[wikilinks]]` in it as links.
+	 *
+	 * All text, including the display text of each link, is HTML-escaped.
+	 *
+	 * @param {string} text
+	 * @param {boolean} isGlobal Whether the links point to the central wiki instead of the local wiki.
+	 * @returns {string}
+	 * @private
+	 */
+	static wikilinksToHtml(text, isGlobal) {
+		const regex = /\[\[([^[\]|]+)(?:\|([^[\]]*))?\]\]/g;
+		let html = '';
+		let lastIndex = 0;
+		let m;
+		while ((m = regex.exec(text))) {
+			// A leading colon only prevents categorization and file embedding, as in [[:Category:Foo]]
+			const target = m[1].trim().replace(/^:/, '');
+			const label = m[2] ? m[2] : target;
+			html += mw.html.escape(text.slice(lastIndex, m.index));
+			html += mw.html.element('a', { href: LinkMarker.getWikilinkUrl(target, isGlobal) }, label);
+			lastIndex = regex.lastIndex;
+		}
+		html += mw.html.escape(text.slice(lastIndex));
+		return html;
+	}
+
+	/**
+	 * Gets the URL of the target of a wikilink.
+	 *
+	 * Interwiki prefixes (e.g., `[[m:Foo]]`) are left for the server to resolve.
+	 *
+	 * @param {string} target The link target, which may include a fragment.
+	 * @param {boolean} isGlobal Whether the link points to the central wiki instead of the local wiki.
+	 * @returns {string}
+	 * @private
+	 */
+	static getWikilinkUrl(target, isGlobal) {
+		if (!isGlobal || isCentralWiki) {
+			return mw.util.getUrl(target);
+		}
+		const hashIndex = target.indexOf('#');
+		const title = hashIndex === -1 ? target : target.slice(0, hashIndex);
+		let url = 'https://meta.wikimedia.org/wiki/' + mw.util.wikiUrlencode(title);
+		if (hashIndex !== -1) {
+			url += '#' + mw.util.escapeIdForLink(target.slice(hashIndex + 1));
+		}
+		return url;
 	}
 
 	/**
@@ -2362,7 +2433,8 @@ class LinkMarker {
 		const list = /** @type {string[]} */ ([]);
 
 		if (pages && pages.length) {
-			const titles = pages.map((obj) => obj.title);
+			// Rendered as links by `wikilinksToHtml`
+			const titles = pages.map((obj) => `[[${obj.title}]]`);
 			list.push(
 				this.msg('logentry-partialblock-block-page')
 					.params([pages.length, I18n.listToText(titles)])
@@ -2423,19 +2495,19 @@ class LinkMarker {
 			return null;
 		}
 
-		const { className, timestamp } = markerData;
+		const { className, html, timestamp } = markerData;
 		/** @type {TooltipEntry} */
 		const entry = {
 			key: LinkMarker.getSortKey(className, timestamp),
-			text: markerData.tooltip.replace(/\n/g, ' ').trim(),
+			html,
 		};
 
 		for (const link of links) {
 			LinkMarker.applyMarkerClasses(className, link);
 
-			const entries = LinkMarker.getTooltipEntries(link);
+			const entries = LinkMarker.getTooltipEntries(link).slice();
 			// Skip duplicates, e.g., when the same link is processed again
-			if (!entries.some(({ text }) => text === entry.text)) {
+			if (!entries.some((e) => e.html === entry.html)) {
 				entries.push(entry);
 				entries.sort((a, b) => {
 					// Sort lexicographically
@@ -2450,7 +2522,8 @@ class LinkMarker {
 					return aKey.length - bKey.length;
 				});
 			}
-			link.dataset.mblTooltip = JSON.stringify(entries);
+			LinkMarker.tooltipEntries.set(link, entries);
+			link.classList.add('mbl-has-tooltip');
 		}
 
 		return userName;
@@ -2459,26 +2532,27 @@ class LinkMarker {
 	/**
 	 * @typedef {object} TooltipEntry
 	 * @property {number[]} key The sort key from {@link LinkMarker.getSortKey}.
-	 * @property {string} text The tooltip text.
+	 * @property {string} html The tooltip line, as safe HTML (see {@link LinkMarker.wikilinksToHtml}).
 	 */
 	/**
-	 * Gets the tooltip entries stored in the `data-mbl-tooltip` attribute of a link.
+	 * Gets the tooltip entries of a link.
 	 *
 	 * @param {HTMLAnchorElement} link
-	 * @returns {TooltipEntry[]} The entries in order of priority, or an empty array if there are none.
+	 * @returns {ReadonlyArray<TooltipEntry>} The entries in order of priority, or an empty array if there are none.
 	 * @private
 	 */
 	static getTooltipEntries(link) {
-		const data = link.dataset.mblTooltip;
-		if (!data) {
-			return [];
-		}
-		try {
-			const entries = JSON.parse(data);
-			return Array.isArray(entries) ? entries : [];
-		} catch (_) {
-			return [];
-		}
+		return LinkMarker.tooltipEntries.get(link) || [];
+	}
+
+	/**
+	 * Removes the tooltip entries of a link.
+	 *
+	 * @param {HTMLAnchorElement} link
+	 * @returns {void}
+	 */
+	static removeTooltipEntries(link) {
+		LinkMarker.tooltipEntries.delete(link);
 	}
 
 	/**
@@ -2538,6 +2612,20 @@ class LinkMarker {
 		link.classList.add(className);
 	}
 }
+/**
+ * The tooltip entries of each marked link.
+ *
+ * These are kept in memory rather than in a `data-*` attribute, because page content can add
+ * arbitrary `data-*` attributes, and the entries are rendered as HTML.
+ *
+ * @type {WeakMap<HTMLAnchorElement, TooltipEntry[]>}
+ */
+LinkMarker.tooltipEntries = new WeakMap();
+/**
+ * How long to wait, in milliseconds, before closing a tooltip after the pointer leaves its link.
+ * This gives the pointer time to move onto the tooltip.
+ */
+LinkMarker.TOOLTIP_CLOSE_DELAY = 200;
 /**
  * Groups of mutually exclusive marker classes, ordered from most to least severe.
  *
