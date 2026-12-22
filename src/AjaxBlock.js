@@ -5,7 +5,7 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.2.9
+ * @version 2.2.10
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
@@ -17,7 +17,7 @@
 (() => {
 // **********************************************************************
 
-const VERSION = '2.2.9';
+const VERSION = '2.2.10';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -801,7 +801,16 @@ class AjaxBlock {
 		 */
 		this.linkMap = linkMap;
 		/**
+		 * The latest block data. This is replaced when block links are updated, and reflects the
+		 * results of (un)block operations.
+		 *
+		 * Not to be confused with {@link AjaxBlockDialog.getCurrentBlockLookup}, which returns the data
+		 * that the dialog was prepared with. That one stays the same while the dialog is in use, even
+		 * if this property is replaced in the meantime. Anything that depends on the dialog state
+		 * (e.g. building parameters) must use that one instead.
+		 *
 		 * @type {BlockLookup}
+		 * @private
 		 */
 		this.blockLookup = blockLookup;
 		/**
@@ -828,7 +837,10 @@ class AjaxBlock {
 		 * @private
 		 * @readonly
 		 */
-		this.dialog = new AjaxBlockDialog(this, {
+		this.dialog = new AjaxBlockDialog({
+			getLatestBlockLookup: () => this.blockLookup,
+			runExecution: (...args) => this.runExecution(...args),
+		}, {
 			$element: $('<div>').css({ 'font-size': '90%' }),
 			classes: ['ajaxblock-dialog'],
 			size: 'larger',
@@ -3707,6 +3719,16 @@ DropdownUtil.globalActionGroupMap = {
 	},
 };
 
+/**
+ * Callbacks for {@link AjaxBlockDialog} to interact with its owner. The dialog must not depend
+ * on the {@link AjaxBlock} instance itself.
+ *
+ * @typedef {object} AjaxBlockDialogCallbacks
+ * @prop {() => BlockLookup} getLatestBlockLookup Gets the latest block data. Only for use when
+ * preparing the dialog; use {@link AjaxBlockDialog.getCurrentBlockLookup} otherwise.
+ * @prop {AjaxBlock['runExecution']} runExecution Performs a block/unblock using the dialog's field values.
+ */
+
 function AjaxBlockDialogFactory() {
 	/**
 	 * @constructor
@@ -3724,25 +3746,18 @@ function AjaxBlockDialogFactory() {
 	class AjaxBlockDialog extends ProcessDialog {
 
 		/**
-		 * @param {AjaxBlock} ajaxBlock
+		 * @param {AjaxBlockDialogCallbacks} callbacks
 		 * @param {OO.ui.ProcessDialog.ConfigOptions} [config]
 		 */
-		constructor(ajaxBlock, config) {
+		constructor(callbacks, config) {
 			super(config);
 
 			/**
-			 * @type {AjaxBlock}
+			 * @type {AjaxBlockDialogCallbacks}
 			 * @readonly
 			 * @private
 			 */
-			this.ajaxBlock = ajaxBlock;
-			/**
-			 * The block data that the current dialog state is based on. See {@link getBlockLookup}.
-			 *
-			 * @type {BlockLookup}
-			 * @private
-			 */
-			this.blockLookup = ajaxBlock.blockLookup;
+			this.callbacks = callbacks;
 			/**
 			 * @type {?BlockLogGenerator}
 			 * @private
@@ -3777,6 +3792,14 @@ function AjaxBlockDialogFactory() {
 			 * @private
 			 */
 			this.currentData = null;
+			/**
+			 * The block data that the current dialog state is based on. Like {@link currentData},
+			 * this is only set while the dialog is in use. See {@link getCurrentBlockLookup}.
+			 *
+			 * @type {?BlockLookup}
+			 * @private
+			 */
+			this.currentBlockLookup = null;
 			/**
 			 * @type {boolean}
 			 * @private
@@ -3816,24 +3839,25 @@ function AjaxBlockDialogFactory() {
 			);
 		}
 
-		/**
-		 * Gets the block data as of when the dialog was prepared.
-		 *
-		 * `AjaxBlock.blockLookup` may be replaced while the dialog is open. Parameters must be built
-		 * from the same data as what the dialog shows. Otherwise, a block placed in the meantime
-		 * could be overwritten without the user noticing it.
-		 *
-		 * @returns {BlockLookup}
-		 */
-		getBlockLookup() {
-			return this.blockLookup;
-		}
-
 		getCurrentData() {
 			if (this.currentData === null) {
 				throw new Error('Dialog data has not been initialized');
 			}
 			return this.currentData;
+		}
+
+		/**
+		 * Gets the block data that the dialog was prepared with.
+		 *
+		 * Unlike {@link AjaxBlock.blockLookup}, this stays the same while the dialog is in use.
+		 *
+		 * @returns {BlockLookup}
+		 */
+		getCurrentBlockLookup() {
+			if (this.currentBlockLookup === null) {
+				throw new Error('Block data has not been initialized');
+			}
+			return this.currentBlockLookup;
 		}
 
 		presetsReady() {
@@ -3901,7 +3925,7 @@ function AjaxBlockDialogFactory() {
 		prepareDialog(data) {
 			// Set mode and determine which buttons/fields to show
 			this.currentData = data;
-			this.blockLookup = this.ajaxBlock.blockLookup;
+			this.currentBlockLookup = this.callbacks.getLatestBlockLookup();
 			this.getActions().setMode(data.type);
 			const field = this.setActiveField().getActiveField();
 			field.getTargetField().reset();
@@ -4081,11 +4105,11 @@ function AjaxBlockDialogFactory() {
 
 						const data = this.getCurrentData();
 						const field = this.getActiveField();
-						this.ajaxBlock.runExecution(data, field, {
+						this.callbacks.runExecution(data, field, {
 							suppressWarnings: false,
 							warningContext: 'dialog',
 							onAbort: () => {
-							this.setLocked(false);
+								this.setLocked(false);
 							},
 							onBeforeExecute: () => {
 								this.close(data);
@@ -4191,6 +4215,7 @@ function AjaxBlockDialogFactory() {
 			// IMPORTANT: currentData must not be reset before calling getActiveField()
 			this.getActiveField().getTargetField().reset();
 			this.currentData = null;
+			this.currentBlockLookup = null;
 			this.setLocked(false);
 			this.blockLogGenerator = null;
 			this.popPending();
@@ -5657,7 +5682,7 @@ class BlockUser extends BlockField {
 			const item = blockSelector.findFirstSelectedItem();
 			id = item && /** @type {number} */ (item.getData());
 		}
-		return id ? this.dialog.getBlockLookup().getBlockById(id) : null;
+		return id ? this.dialog.getCurrentBlockLookup().getBlockById(id) : null;
 	}
 
 	/**
@@ -5711,7 +5736,7 @@ class BlockUser extends BlockField {
 	 * @returns {TargetHandler}
 	 */
 	initTarget(target) {
-		const handler = this.targetField.init(target, this.dialog.getBlockLookup());
+		const handler = this.targetField.init(target, this.dialog.getCurrentBlockLookup());
 		this.optionsFieldset.toggle(!this.targetField.isAutoBlock());
 
 		// Adjust the visibility of field items
@@ -5876,7 +5901,7 @@ class BlockUser extends BlockField {
 			// Will this block newly hide the user?
 			let needsWarning = false;
 			if (params.id !== undefined) {
-				const block = this.dialog.getBlockLookup().getBlockById(params.id);
+				const block = this.dialog.getCurrentBlockLookup().getBlockById(params.id);
 				if (block) {
 					needsWarning = !block.hidden;
 				} else {
@@ -5885,7 +5910,7 @@ class BlockUser extends BlockField {
 				}
 			} else {
 				// New block (see above for when `id` is unset)
-				const blocks = this.dialog.getBlockLookup().getBlocksByUsername(params.user);
+				const blocks = this.dialog.getCurrentBlockLookup().getBlocksByUsername(params.user);
 				// Not blocked, or not hidden by any of the existing blocks
 				needsWarning = !blocks || !blocks.some(({ hidden }) => hidden);
 			}
@@ -5993,7 +6018,7 @@ class UnblockUser extends UnblockField {
 	 * @returns {TargetHandler}
 	 */
 	initTarget(target) {
-		const handler = this.targetField.init(target, this.dialog.getBlockLookup());
+		const handler = this.targetField.init(target, this.dialog.getCurrentBlockLookup());
 		this.optionsFieldset.toggle(!this.targetField.isAutoBlock());
 		return handler;
 	}
