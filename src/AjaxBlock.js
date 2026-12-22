@@ -5,7 +5,7 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.2.1
+ * @version 2.2.2
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
@@ -17,7 +17,7 @@
 (() => {
 // **********************************************************************
 
-const VERSION = '2.2.1';
+const VERSION = '2.2.2';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -5804,7 +5804,8 @@ class BlockUser extends BlockField {
 			warnings.push('ajaxblock-confirm-block-deferraldropped');
 		}
 
-		if (params.reblock && config.isWarningEnabled('block-reblock', context)) {
+		// `reblock` is only set for username-based blocks; existing blocks are usually updated by ID
+		if ((targetBlock || params.reblock) && config.isWarningEnabled('block-reblock', context)) {
 			warnings.push('ajaxblock-confirm-block-reblock');
 		}
 
