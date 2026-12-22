@@ -305,6 +305,7 @@ export interface AjaxBlockMessages {
 	'ajaxblock-notify-error-notarget': string;
 	'ajaxblock-notify-error-emptyblock': string;
 	'ajaxblock-notify-error-processing': string;
+	'ajaxblock-notify-error-linknotready': string;
 	'ajaxblock-notify-error-noblocklinks': string;
 	'ajaxblock-notify-error-cannotopendialog': string;
 	'ajaxblock-notify-error-cannotopendialog-oneclick': string;

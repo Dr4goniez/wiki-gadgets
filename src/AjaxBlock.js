@@ -5,7 +5,7 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.2.6
+ * @version 2.2.7
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
@@ -17,7 +17,7 @@
 (() => {
 // **********************************************************************
 
-const VERSION = '2.2.6';
+const VERSION = '2.2.7';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -115,11 +115,15 @@ class AjaxBlock {
 		let ajaxBlock = null;
 		let isFirstRun = true;
 
-		mw.hook('wikipage.content').add(async ($content) => {
-			let content;
+		// The hook may fire again before the previous update finishes, or while (un)block operations
+		// are in progress. Run updates one by one, and only after preceding operations have finished.
+		// Otherwise, links collected by another update may be lost, and BlockLookup may be replaced
+		// with data that doesn't reflect the ongoing operations.
+		let lastUpdate = Promise.resolve();
+		mw.hook('wikipage.content').add(($content) => {
+			let /** @type {HTMLElement | undefined} */ content;
 			if (isFirstRun) {
 				// On first run, allow collectBlockLinks() to scan the full document (#bodyContent)
-				content = undefined;
 				isFirstRun = false;
 			} else {
 				content = $content[0];
@@ -128,62 +132,90 @@ class AjaxBlock {
 				}
 			}
 
-			// Parse block/unblock links
-			const { links, users, ids } = this.collectBlockLinks(content);
-			if (ajaxBlock) {
-				// Reuse previously tracked links that are no longer present in the new scan
-				const anchorSet = new Set(links.map((obj) => obj.anchor));
-				for (const prevLinks of ajaxBlock.linkMap.values()) {
-					for (const prev of prevLinks) {
-						if (!prev.anchor.isConnected || anchorSet.has(prev.anchor)) {
-							// Skip detached anchors and those already collected in this run
-							continue;
-						}
-						links.push(prev);
+			// Parse block/unblock links, and guard them until they get ready
+			const collected = this.collectBlockLinks(content);
+			const release = this.guardPendingLinks(collected.links);
 
-						const username = prev.target.getUsername();
-						if (username) {
-							users.add(username);
-							continue;
-						}
-						const id = prev.target.getId();
-						if (id) {
-							ids.add(id);
-						}
+			const update = async () => {
+				if (content && !content.isConnected) {
+					// The content has been replaced while waiting for preceding tasks
+					return;
+				}
+				ajaxBlock = await this.updateLinks(collected, ajaxBlock);
+			};
+			lastUpdate = lastUpdate
+				.then(() => ajaxBlock ? ajaxBlock.enqueue(update) : update())
+				.catch((e) => {
+					console.error('Failed to update block links', e);
+				})
+				.then(release);
+		});
+	}
+
+	/**
+	 * Fetches block information for the collected links and makes them ready to be processed.
+	 *
+	 * @param {ReturnType<typeof AjaxBlock.collectBlockLinks>} collected
+	 * @param {?AjaxBlock} ajaxBlock The existing instance to update, or `null` to create a new one.
+	 * If provided, this must be called in a task passed to {@link enqueue}.
+	 * @returns {Promise<?AjaxBlock>} The updated or created instance, or `null` if there's none
+	 * @private
+	 */
+	static async updateLinks({ links, users, ids }, ajaxBlock) {
+		if (ajaxBlock) {
+			// Reuse previously tracked links that are no longer present in the new scan
+			const anchorSet = new Set(links.map((obj) => obj.anchor));
+			for (const prevLinks of ajaxBlock.linkMap.values()) {
+				for (const prev of prevLinks) {
+					if (!prev.anchor.isConnected || anchorSet.has(prev.anchor)) {
+						// Skip detached anchors and those already collected in this run
+						continue;
+					}
+					links.push(prev);
+
+					const username = prev.target.getUsername();
+					if (username) {
+						users.add(username);
+						continue;
+					}
+					const id = prev.target.getId();
+					if (id) {
+						ids.add(id);
 					}
 				}
 			}
-			if (!links.length) {
-				return;
-			}
+		}
+		if (!links.length) {
+			return ajaxBlock;
+		}
 
-			// Show logo while loading (only on the first run)
-			const logo = !ajaxBlock && new AjaxBlockLogo().insert();
+		// Show logo while loading (only on the first run)
+		const logo = !ajaxBlock && new AjaxBlockLogo().insert();
 
-			let /** @type {BlockLookup} */ blockLookup;
-			try {
-				blockLookup = await toNativePromise(BlockLookup.newFromTargets(users, ids));
-			} catch (e) {
-				console.error(toErrorTuple(e)[1]);
-				if (logo) {
-					await logo.setError().remove(800);
-				}
-				return;
-			}
-
-			const linkMap = this.injectBlockInfo(links, blockLookup);
-			if (linkMap.size) {
-				if (!ajaxBlock) {
-					ajaxBlock = new AjaxBlock(linkMap, blockLookup);
-					ajaxBlock.initialize();
-				} else {
-					ajaxBlock.initialize({ linkMap, blockLookup });
-				}
-			}
+		let /** @type {BlockLookup} */ blockLookup;
+		try {
+			blockLookup = await toNativePromise(BlockLookup.newFromTargets(users, ids));
+		} catch (e) {
+			console.error(toErrorTuple(e)[1]);
 			if (logo) {
-				logo.remove(1000);
+				await logo.setError().remove(800);
 			}
-		});
+			return ajaxBlock;
+		}
+
+		const linkMap = this.injectBlockInfo(links, blockLookup);
+		if (linkMap.size) {
+			if (!ajaxBlock) {
+				ajaxBlock = new AjaxBlock(linkMap, blockLookup);
+				ajaxBlock.initialize();
+			} else {
+				ajaxBlock.initialize({ linkMap, blockLookup });
+			}
+		}
+		if (logo) {
+			logo.remove(1000);
+		}
+		return ajaxBlock;
 	}
 
 	static createApiOptions() {
@@ -327,6 +359,42 @@ class AjaxBlock {
 		}
 
 		return { links, users, ids };
+	}
+
+	/**
+	 * Intercepts clicks on links that have been collected but aren't ready to be processed yet.
+	 *
+	 * Without this, clicking such a link would unexpectedly navigate to Special:Block/Unblock.
+	 *
+	 * @param {BlockLink[]} links
+	 * @returns {() => void} A function to stop intercepting clicks. This must be called whether or
+	 * not the links get ready, so that unprocessable ones work as normal links.
+	 * @private
+	 */
+	static guardPendingLinks(links) {
+		/**
+		 * @param {MouseEvent} e
+		 */
+		const onClick = (e) => {
+			if (e.ctrlKey && !e.shiftKey) {
+				// Navigate to the linked page (same as handleClick())
+				return;
+			}
+			e.preventDefault();
+			// Also prevent handleClick() from running if it's already attached
+			e.stopImmediatePropagation();
+			mw.notify(Messages.get('ajaxblock-notify-error-linknotready'), { type: 'warn' });
+		};
+
+		// Links initialized by a previous update can still be processed
+		const anchors = links
+			.map(({ anchor }) => anchor)
+			.filter((anchor) => !anchor.dataset.ajaxblockBound);
+		anchors.forEach((anchor) => anchor.addEventListener('click', onClick));
+
+		return () => {
+			anchors.forEach((anchor) => anchor.removeEventListener('click', onClick));
+		};
 	}
 
 	/**
@@ -742,20 +810,17 @@ class AjaxBlock {
 		 */
 		this.processingOneClickEvent = false;
 		/**
+		 * The tail of the task queue. See {@link enqueue}.
+		 *
 		 * @type {Promise<void>}
 		 * @private
 		 */
-		this.lastExecution = Promise.resolve();
+		this.lastTask = Promise.resolve();
 		/**
 		 * @type {number}
 		 * @private
 		 */
 		this.pendingCount = 0;
-		/**
-		 * @type {number}
-		 * @private
-		 */
-		this.executionGeneration = 0;
 
 		const AjaxBlockDialog = AjaxBlockDialogFactory();
 		/**
@@ -775,6 +840,8 @@ class AjaxBlock {
 	 * Initializes block links by attaching AjaxBlock functionality to them.
 	 *
 	 * If `updater` is provided, re-initializes internal data before performing the attachment.
+	 * This must be done in a task passed to {@link enqueue}, so that the data isn't replaced
+	 * while an (un)block operation is in progress.
 	 *
 	 * @param {object} [updater]
 	 * @param {BlockLinkMap} updater.linkMap
@@ -784,7 +851,6 @@ class AjaxBlock {
 	 */
 	initialize(updater) {
 		if (updater) {
-			this.executionGeneration++;
 			this.linkMap = updater.linkMap;
 			this.blockLookup = updater.blockLookup;
 		}
@@ -799,6 +865,29 @@ class AjaxBlock {
 				data.anchor.dataset.ajaxblockBound = '1';
 			}
 		}
+	}
+
+	/**
+	 * Runs a task after all the previously enqueued tasks have finished, whether or not they
+	 * succeeded.
+	 *
+	 * (Un)block operations and updates of block links both interact with {@link blockLookup}.
+	 * They must go through this queue to keep the data in a consistent state.
+	 *
+	 * @param {() => Promise<void>} task This must not wait for another enqueued task, which would never settle.
+	 * @returns {Promise<void>} A promise that settles with the result of the task
+	 * @private
+	 */
+	enqueue(task) {
+		const current = this.lastTask
+			// Note: lastTask could become rejected; always chain from it using .catch()
+			// to avoid breaking the execution chain.
+			.catch((e) => {
+				console.warn('Previous task failed', e);
+			})
+			.then(task);
+		this.lastTask = current;
+		return current;
 	}
 
 	/**
@@ -1042,27 +1131,11 @@ class AjaxBlock {
 		onBeforeExecute();
 
 		this.pendingCount++;
-		const generation = this.executionGeneration;
-
-		const current = this.lastExecution
-			// Note: lastExecution could become rejected; always chain from it using .catch()
-			// to avoid breaking the execution chain.
-			.catch((e) => {
-				console.warn('Previous execution failed', e);
-			})
-			.then(() => {
-				if (generation !== this.executionGeneration) {
-					// This execution is stale; skip it
-					return;
-				}
-				return this.executeInternalDoRequest(data, params, key, processing, generation);
-			});
-		this.lastExecution = current;
-
 		const finalize = () => {
 			this.pendingCount--;
 		};
-		return current.then(finalize, finalize);
+		return this.enqueue(() => this.executeInternalDoRequest(data, params, key, processing))
+			.then(finalize, finalize);
 	}
 
 	/**
@@ -1070,11 +1143,10 @@ class AjaxBlock {
 	 * @param {BlockParams | UnblockParams} params
 	 * @param {string | number} key
 	 * @param {ProcessingBlockLink[]} processing
-	 * @param {number} gen
 	 * @returns {Promise<void>}
 	 * @private
 	 */
-	async executeInternalDoRequest(data, params, key, processing, gen) {
+	async executeInternalDoRequest(data, params, key, processing) {
 		// Perform the block/unblock
 		const request = DEBUG_MODE ? AjaxBlock.testExecute : AjaxBlock.execute;
 
@@ -1084,12 +1156,6 @@ class AjaxBlock {
 			console.error(err);
 			return [code, AjaxBlockServices.getApi().getErrorMessage(err)];
 		});
-
-		if (gen !== this.executionGeneration) {
-			// This instance has been re-initialized: skip post-processing since blockLookup
-			// is no longer up-to-date
-			return;
-		}
 
 		// Update the block store based on the result of the request
 		let options;
@@ -3188,6 +3254,7 @@ Messages.i18n = {
 		'ajaxblock-notify-error-notarget': 'This (un)block operation cannot be processed.',
 		'ajaxblock-notify-error-emptyblock': 'This would result in an empty block. Please add restrictions or uncheck "{{int:ajaxblock-dialog-block-label-partial}}".',
 		'ajaxblock-notify-error-processing': 'This link is temporarily unprocessable because another operation is currently processing it.',
+		'ajaxblock-notify-error-linknotready': 'AjaxBlock is still initializing this link, or waiting for pending requests to complete. Please wait a moment and try again.',
 		'ajaxblock-notify-error-noblocklinks': 'No associated block links found.',
 		'ajaxblock-notify-error-cannotopendialog': 'Unable to open the $1 dialog because there are pending operations currently being processed. Please wait for them to finish and try again.',
 		'ajaxblock-notify-error-cannotopendialog-oneclick': 'This link must be executed via the dialog, but could not open it because there are pending operations currently being processed. Please wait for them to finish and try again.',
@@ -3324,6 +3391,7 @@ Messages.i18n = {
 		'ajaxblock-notify-error-notarget': 'このブロック・ブロック解除操作は処理できません。',
 		'ajaxblock-notify-error-emptyblock': 'このブロック設定では制限される操作がありません。制限を追加するか、「{{int:ajaxblock-dialog-block-label-partial}}」のチェックを外してください。',
 		'ajaxblock-notify-error-processing': '別プロセスがこのリンクを処理中のため、操作が一時的に無効化されています。',
+		'ajaxblock-notify-error-linknotready': 'AjaxBlockがこのリンクを初期化中か、実行中の処理の完了を待っています。しばらく待ってから再度お試しください。',
 		'ajaxblock-notify-error-noblocklinks': '関連するブロックリンクが存在しません。',
 		'ajaxblock-notify-error-cannotopendialog': '実行中の処理が存在するため、$1ダイアログを開けません。処理の完了後に再度お試しください。',
 		'ajaxblock-notify-error-cannotopendialog-oneclick': 'このリンクはダイアログからの実行が必要ですが、実行中の処理が存在するためダイアログを開けませんでした。処理の完了後に再度お試しください。',
