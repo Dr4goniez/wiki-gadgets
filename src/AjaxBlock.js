@@ -5,7 +5,7 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.2.7
+ * @version 2.2.8
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
@@ -17,7 +17,7 @@
 (() => {
 // **********************************************************************
 
-const VERSION = '2.2.7';
+const VERSION = '2.2.8';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -5845,8 +5845,10 @@ class BlockUser extends BlockField {
 		params.reason = reason;
 
 		let expiry = this.getExpiry();
-		if (!expiry && config.isWarningEnabled('block-noexpiry', context)) {
-			warnings.push('ajaxblock-confirm-block-noexpiry');
+		if (!expiry) {
+			if (config.isWarningEnabled('block-noexpiry', context)) {
+				warnings.push('ajaxblock-confirm-block-noexpiry');
+			}
 			expiry = EXPIRY_INFINITE;
 		}
 		params.expiry = expiry;
@@ -9265,13 +9267,22 @@ class AjaxBlockConfigWarningOptions {
 			});
 		});
 
-		return $.extend(
+		/** @type {AjaxBlockWarningConfig} */
+		const merged = $.extend(
 			true,
 			{},
 			AjaxBlockConfigWarningOptions.defaults.enabled,
 			AjaxBlockConfigWarningOptions.mapLegacyConfig(legacyCfg && legacyCfg.warning),
 			currentCfg
 		);
+
+		// Ignore saved values for options that are no longer configurable
+		for (const key of typedKeys(this.defaults.disabled)) {
+			for (const context of this.contexts) {
+				merged[key][context] = this.resolveEnabled(key, context, merged[key][context]);
+			}
+		}
+		return merged;
 	}
 
 	/**
@@ -9404,7 +9415,7 @@ AjaxBlockConfigWarningOptions.defaults = {
 			dialog: false,
 		},
 		'block-noexpiry': {
-			oneclick: false,
+			oneclick: true,
 			dialog: false,
 		},
 		'block-hardblock': {
@@ -9420,7 +9431,7 @@ AjaxBlockConfigWarningOptions.defaults = {
 			dialog: false,
 		},
 		'block-undefer': {
-			oneclick: false,
+			oneclick: true,
 			dialog: false,
 		},
 		'block-reblock': {
