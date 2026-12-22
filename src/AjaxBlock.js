@@ -5,7 +5,7 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.2.5
+ * @version 2.2.6
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
@@ -17,7 +17,7 @@
 (() => {
 // **********************************************************************
 
-const VERSION = '2.2.5';
+const VERSION = '2.2.6';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -5751,6 +5751,17 @@ class BlockUser extends BlockField {
 			params.user = username;
 		}
 
+		// From here on, `params` has either `id` or `user`, but never both:
+		//
+		// - `id`: Updates an existing block. This is always the case when the user has active blocks
+		//   and "add block" is unchecked: the ID comes from TargetField.init() if there's only one
+		//   block, or from the block selector if there are multiple blocks.
+		// - `user` without `newblock`: Blocks a user with no active blocks.
+		// - `user` with `newblock`: Adds a block to a user who already has active blocks (multiblocks).
+		//
+		// This means that `user` without `newblock` normally implies no active blocks in BlockLookup.
+		// The exception is when BlockLookup has been replaced while the dialog is open (see
+		// AjaxBlock.initialize()) and the new one contains a block placed in the meantime.
 		const blockLookup = this.dialog.getBlockLookup();
 		if (params.user && !params.newblock) {
 			const blocks = blockLookup.getBlocksByUsername(params.user);
@@ -5772,7 +5783,8 @@ class BlockUser extends BlockField {
 		}
 		params.expiry = expiry;
 
-		if (!params.anononly && config.isWarningEnabled('block-hardblock', context)) {
+		// `anononly` is only set for IP users
+		if (params.anononly === false && config.isWarningEnabled('block-hardblock', context)) {
 			warnings.push('ajaxblock-confirm-block-hardblock');
 		}
 
@@ -5792,13 +5804,14 @@ class BlockUser extends BlockField {
 					console.error('Block ID found, but block not found', data);
 				}
 			} else {
+				// New block (see above for when `id` is unset)
 				const blocks = blockLookup.getBlocksByUsername(params.user);
-				if (blocks) {
-					// Logic exception (TargetField.init should have already handled this)
+				if (blocks && !params.newblock) {
+					// Unexpected, unless BlockLookup has been replaced while the dialog is open
 					console.error('Ambiguous blocks found', data, blocks);
-				} else {
-					needsWarning = true; // Not blocked
 				}
+				// Not blocked, or not hidden by any of the existing blocks
+				needsWarning = !blocks || !blocks.some(({ hidden }) => hidden);
 			}
 
 			if (needsWarning && config.isWarningEnabled('block-hideuser', context)) {
