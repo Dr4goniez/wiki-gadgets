@@ -584,7 +584,6 @@ export type BlockParams =
 		autoblock?: boolean;
 		hidename?: boolean;
 		deferred?: boolean;
-		reblock?: true;
 		newblock?: boolean;
 	};
 

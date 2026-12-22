@@ -5,7 +5,7 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.2.8
+ * @version 2.2.9
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
@@ -17,7 +17,7 @@
 (() => {
 // **********************************************************************
 
-const VERSION = '2.2.8';
+const VERSION = '2.2.9';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -3737,6 +3737,13 @@ function AjaxBlockDialogFactory() {
 			 */
 			this.ajaxBlock = ajaxBlock;
 			/**
+			 * The block data that the current dialog state is based on. See {@link getBlockLookup}.
+			 *
+			 * @type {BlockLookup}
+			 * @private
+			 */
+			this.blockLookup = ajaxBlock.blockLookup;
+			/**
 			 * @type {?BlockLogGenerator}
 			 * @private
 			 */
@@ -3809,8 +3816,17 @@ function AjaxBlockDialogFactory() {
 			);
 		}
 
+		/**
+		 * Gets the block data as of when the dialog was prepared.
+		 *
+		 * `AjaxBlock.blockLookup` may be replaced while the dialog is open. Parameters must be built
+		 * from the same data as what the dialog shows. Otherwise, a block placed in the meantime
+		 * could be overwritten without the user noticing it.
+		 *
+		 * @returns {BlockLookup}
+		 */
 		getBlockLookup() {
-			return this.ajaxBlock.blockLookup;
+			return this.blockLookup;
 		}
 
 		getCurrentData() {
@@ -3885,6 +3901,7 @@ function AjaxBlockDialogFactory() {
 		prepareDialog(data) {
 			// Set mode and determine which buttons/fields to show
 			this.currentData = data;
+			this.blockLookup = this.ajaxBlock.blockLookup;
 			this.getActions().setMode(data.type);
 			const field = this.setActiveField().getActiveField();
 			field.getTargetField().reset();
@@ -5827,16 +5844,9 @@ class BlockUser extends BlockField {
 		// - `user` without `newblock`: Blocks a user with no active blocks.
 		// - `user` with `newblock`: Adds a block to a user who already has active blocks (multiblocks).
 		//
-		// This means that `user` without `newblock` normally implies no active blocks in BlockLookup.
-		// The exception is when BlockLookup has been replaced while the dialog is open (see
-		// AjaxBlock.initialize()) and the new one contains a block placed in the meantime.
-		const blockLookup = this.dialog.getBlockLookup();
-		if (params.user && !params.newblock) {
-			const blocks = blockLookup.getBlocksByUsername(params.user);
-			if (blocks && blocks.length === 1) {
-				params.reblock = true;
-			}
-		}
+		// If the user has been blocked by someone else in the meantime, `user` without `newblock`
+		// results in an "alreadyblocked" error. Never set `reblock` to work around it, because that
+		// would overwrite a block that isn't shown in the dialog.
 
 		const reason = this.getReason();
 		if (!reason && config.isWarningEnabled('block-noreason', context)) {
@@ -5866,7 +5876,7 @@ class BlockUser extends BlockField {
 			// Will this block newly hide the user?
 			let needsWarning = false;
 			if (params.id !== undefined) {
-				const block = blockLookup.getBlockById(params.id);
+				const block = this.dialog.getBlockLookup().getBlockById(params.id);
 				if (block) {
 					needsWarning = !block.hidden;
 				} else {
@@ -5875,11 +5885,7 @@ class BlockUser extends BlockField {
 				}
 			} else {
 				// New block (see above for when `id` is unset)
-				const blocks = blockLookup.getBlocksByUsername(params.user);
-				if (blocks && !params.newblock) {
-					// Unexpected, unless BlockLookup has been replaced while the dialog is open
-					console.error('Ambiguous blocks found', data, blocks);
-				}
+				const blocks = this.dialog.getBlockLookup().getBlocksByUsername(params.user);
 				// Not blocked, or not hidden by any of the existing blocks
 				needsWarning = !blocks || !blocks.some(({ hidden }) => hidden);
 			}
@@ -5906,8 +5912,7 @@ class BlockUser extends BlockField {
 			warnings.push('ajaxblock-confirm-block-deferraldropped');
 		}
 
-		// `reblock` is only set for username-based blocks; existing blocks are usually updated by ID
-		if ((targetBlock || params.reblock) && config.isWarningEnabled('block-reblock', context)) {
+		if (targetBlock && config.isWarningEnabled('block-reblock', context)) {
 			warnings.push('ajaxblock-confirm-block-reblock');
 		}
 
