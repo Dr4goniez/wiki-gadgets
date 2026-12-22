@@ -127,6 +127,10 @@ export interface ApiResponseQueryListBlocks {
 	autoblock: boolean;
 	noemail: boolean;
 	hidden: boolean;
+	/** Since MW 1.47 */
+	'block-hidden'?: boolean;
+	/** Since MW 1.48 */
+	deferred?: boolean;
 	allowusertalk: boolean;
 	partial: boolean;
 	restrictions: [] | ApiResponseQueryListBlocksRestrictions;
@@ -205,6 +209,8 @@ export interface ApiResponseBlock {
 	autoblock: boolean;
 	noemail: boolean;
 	hidename: boolean;
+	/** Since MW 1.48 */
+	deferred?: boolean;
 	allowusertalk: boolean;
 	watchuser: boolean;
 	watchlistexpiry?: string;
@@ -283,6 +289,7 @@ export interface AjaxBlockMessages {
 	'ajaxblock-dialog-message-nonactive-id': string;
 	'ajaxblock-dialog-message-existingblocks': string;
 	'ajaxblock-dialog-message-existingblocks-canadd': string;
+	'ajaxblock-dialog-message-existingblocks-single': string;
 	'ajaxblock-dialog-message-existingblocks-unblock': string;
 	'ajaxblock-dialog-message-existingblocks-dialogonly': string;
 	'ajaxblock-dialog-message-predefinedparams-block': string;
@@ -302,6 +309,7 @@ export interface AjaxBlockMessages {
 	'ajaxblock-notify-error-cannotopendialog': string;
 	'ajaxblock-notify-error-cannotopendialog-oneclick': string;
 	'ajaxblock-notify-error-paramapplier-presetsnotready': string;
+	'ajaxblock-notify-warning-notdeferred': string;
 	'ajaxblock-notify-warning-paramapplier-filtered-top': string;
 	'ajaxblock-notify-warning-paramapplier-filtered-pages': string;
 	'ajaxblock-notify-warning-paramapplier-filtered-namespaces': string;
@@ -310,6 +318,9 @@ export interface AjaxBlockMessages {
 	'ajaxblock-confirm-block-noexpiry': string;
 	'ajaxblock-confirm-block-hardblock': string;
 	'ajaxblock-confirm-block-hideuser': string;
+	'ajaxblock-confirm-block-deferred': string;
+	'ajaxblock-confirm-block-undefer': string;
+	'ajaxblock-confirm-block-deferraldropped': string;
 	'ajaxblock-confirm-block-reblock': string;
 	'ajaxblock-confirm-block-newblock': string;
 	'ajaxblock-confirm-block-self': string;
@@ -347,6 +358,8 @@ export interface AjaxBlockMessages {
 	'ajaxblock-config-label-warning-block-noexpiry': string;
 	'ajaxblock-config-label-warning-block-hardblock': string;
 	'ajaxblock-config-label-warning-block-hideuser': string;
+	'ajaxblock-config-label-warning-block-deferred': string;
+	'ajaxblock-config-label-warning-block-undefer': string;
 	'ajaxblock-config-label-warning-block-reblock': string;
 	'ajaxblock-config-label-warning-block-newblock': string;
 	'ajaxblock-config-label-warning-block-self': string;
@@ -369,6 +382,7 @@ export interface AjaxBlockMessages {
 	'ajaxblock-config-placeholder-presetreasons-target': string;
 	'ajaxblock-config-notice-presetreasons-additionaloptions': string;
 	'ajaxblock-config-title-presetreasons-hideuser-pseudodisabled': string;
+	'ajaxblock-config-title-presetreasons-deferredblock-pseudodisabled': string;
 	'ajaxblock-config-label-presetreasons-add': string;
 	'ajaxblock-config-label-presetreasons-delete': string;
 	'ajaxblock-config-confirm-presetreasons-empty': string;
@@ -461,6 +475,7 @@ export interface MediaWikiMessages {
 	'block-log-flags-nocreate': string;
 	'block-log-flags-noemail': string;
 	'block-log-flags-nousertalk': string;
+
 	parentheses: string;
 	'comma-separator': string;
 	and: string;
@@ -469,9 +484,6 @@ export interface MediaWikiMessages {
 	'logentry-partialblock-block-page': string;
 	'logentry-partialblock-block-ns': string;
 	'logentry-partialblock-block-action': string;
-
-	'blocked-notice-logextract': string;
-	'blocked-notice-logextract-anon': string;
 
 	// 'ipb-action-create': string;
 	// 'ipb-action-move': string;
@@ -482,6 +494,19 @@ export interface MediaWikiMessages {
 	'ipb-createpage-namespaces-label': string;
 	'block-createpage-namespaces-placeholder': string;
 	'logentry-partialblock-block-createpage-ns': string;
+
+	// For deferred blocks (MW 1.48+)
+	'ipb-deferred': string;
+	'block-log-flags-deferred': string;
+	'logentry-deferredblock-block': string;
+	'logentry-deferredblock-block-multi': string;
+	'logentry-deferredblock-reblock': string;
+	'logentry-partialdeferredblock-block': string;
+	'logentry-partialdeferredblock-block-multi': string;
+	'logentry-partialdeferredblock-reblock': string;
+	'logentry-non-editing-deferredblock-block': string;
+	'logentry-non-editing-deferredblock-block-multi': string;
+	'logentry-non-editing-deferredblock-reblock': string;
 }
 
 /**
@@ -557,6 +582,7 @@ export type BlockParams =
 		anononly?: boolean;
 		autoblock?: boolean;
 		hidename?: boolean;
+		deferred?: boolean;
 		reblock?: true;
 		newblock?: boolean;
 	};
@@ -602,6 +628,7 @@ export interface ParamApplierBlockParams extends ParamApplierWatchParams {
 	autoblock: boolean;
 	noemail: boolean;
 	hidden: boolean;
+	deferred: boolean;
 	nousertalk: boolean;
 	partial: boolean;
 	pagerestrictions: string[];
@@ -627,6 +654,7 @@ export interface BlockParamApplierHandler {
 	autoblock: ParamApplierHandler<boolean>;
 	noemail: ParamApplierHandler<boolean>;
 	hidden: ParamApplierHandler<boolean>;
+	deferred: ParamApplierHandler<boolean>;
 	nousertalk: ParamApplierHandler<boolean>;
 	partial: ParamApplierHandler<boolean>;
 	pagerestrictions: ParamApplierHandler<string[]>;
@@ -784,6 +812,8 @@ export type WarningKeys =
 	| 'block-noexpiry'
 	| 'block-hardblock'
 	| 'block-hideuser'
+	| 'block-deferred'
+	| 'block-undefer'
 	| 'block-reblock'
 	| 'block-newblock'
 	| 'block-self'

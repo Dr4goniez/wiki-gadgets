@@ -5,7 +5,7 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.1.0
+ * @version 2.2.0
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
@@ -17,7 +17,7 @@
 (() => {
 // **********************************************************************
 
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -59,6 +59,7 @@ let wgEnableMultiBlocks = false;
  */
 const supportedBlockParams = {
 	createpagenamespacerestrictions: false, // MW 1.47+
+	deferred: false, // MW 1.48+
 };
 const EXPIRY_INFINITE = 'infinity';
 
@@ -427,9 +428,6 @@ class AjaxBlock {
 				'logentry-partialblock-block-ns',
 				'logentry-partialblock-block-action',
 
-				'blocked-notice-logextract',
-				'blocked-notice-logextract-anon',
-
 				// Messages used here:
 				// - ipb-action-create
 				// - ipb-action-move
@@ -444,6 +442,23 @@ class AjaxBlock {
 					'ipb-createpage-namespaces-label',
 					'block-createpage-namespaces-placeholder',
 					'logentry-partialblock-block-createpage-ns',
+				] : [])),
+
+				// For deferred blocks (MW 1.48+)
+				// Request these only if supported, since missing messages are never cached
+				// and would otherwise be re-requested on every page load
+				...(/** @type {(keyof MediaWikiMessages)[]} */ (supportedBlockParams.deferred ? [
+					'ipb-deferred',
+					'block-log-flags-deferred',
+					'logentry-deferredblock-block',
+					'logentry-deferredblock-block-multi',
+					'logentry-deferredblock-reblock',
+					'logentry-partialdeferredblock-block',
+					'logentry-partialdeferredblock-block-multi',
+					'logentry-partialdeferredblock-reblock',
+					'logentry-non-editing-deferredblock-block',
+					'logentry-non-editing-deferredblock-block-multi',
+					'logentry-non-editing-deferredblock-reblock',
 				] : [])),
 			])
 		).then(() => {});
@@ -679,7 +694,7 @@ class AjaxBlock {
 				margin-right: 0.2em;
 			}
 			${/** For {@link AjaxBlockConfigBlockPresetOptionsField.initialize} */''}
-			.ajaxblock-config-hideuser-pseudodisabled {
+			.ajaxblock-config-pseudodisabled {
 				display: inline-block;
 				height: 1.4em;
 				vertical-align: middle;
@@ -689,7 +704,7 @@ class AjaxBlock {
 				padding-bottom: 0.1em;
 				margin-right: 0.2em;
 			}
-			.oo-ui-fieldLayout-disabled .ajaxblock-config-hideuser-pseudodisabled {
+			.oo-ui-fieldLayout-disabled .ajaxblock-config-pseudodisabled {
 				display: none;
 			}
 		`.replace(/[\t\n\r]+/g, '');
@@ -1077,7 +1092,16 @@ class AjaxBlock {
 			mw.notify($error, { type: 'error', autoHideSeconds: 'long' });
 			options = { code, shouldLock: !linksRestorable };
 		} else if (params.action === 'block') {
-			this.blockLookup.updateFromSuccessfulBlock(/** @type {ApiResponseBlock} */ (result));
+			const resBlock = /** @type {ApiResponseBlock} */ (result);
+			this.blockLookup.updateFromSuccessfulBlock(resBlock);
+			if (params.deferred && !resBlock.deferred) {
+				// The API ignores unrecognized parameters, meaning that the cached support status is outdated
+				mw.storage.remove(_storageKeys.supportedBlockParams);
+				mw.notify(
+					$('<span>').append(Messages.get('ajaxblock-notify-warning-notdeferred', [resBlock.user])),
+					{ type: 'warn', autoHide: false }
+				);
+			}
 			options = { shouldLock: false };
 		} else {
 			this.blockLookup.updateFromSuccessfulUnblock(/** @type {ApiResponseUnblock} */ (result));
@@ -1330,6 +1354,7 @@ class AjaxBlock {
 					autoblock: !!params.autoblock,
 					noemail: !!params.noemail,
 					hidename: !!params.hidename,
+					deferred: !!params.deferred, // MW 1.48
 					allowusertalk: !!params.allowusertalk,
 					watchuser: !!params.watchuser,
 					partial: !!params.partial,
@@ -1341,9 +1366,7 @@ class AjaxBlock {
 				if (params.watchlistexpiry) {
 					resBlock.watchlistexpiry = params.watchlistexpiry;
 				}
-				def.resolve({
-					block: resBlock,
-				});
+				def.resolve(resBlock);
 			} else {
 				const isAutoblock = !data.target.getUsername() && !!data.target.getId();
 				/** @type {ApiResponseUnblock} */
@@ -1358,9 +1381,7 @@ class AjaxBlock {
 				if (params.watchlistexpiry) {
 					resUnblock.watchlistexpiry = params.watchlistexpiry;
 				}
-				def.resolve({
-					unblock: resUnblock,
-				});
+				def.resolve(resUnblock);
 			}
 		};
 
@@ -2003,6 +2024,7 @@ class PermissionManager {
 		if (DEBUG_MODE) {
 			permissions.add('block');
 			permissions.add('hideuser');
+			permissions.add('deferredblock');
 		}
 		// wgUserGroups.length = 0;
 		// if (!wgGlobalGroups.includes('global-sysop')) {
@@ -2072,6 +2094,18 @@ class PermissionManager {
 	}
 
 	/**
+	 * Whether the user can place deferred blocks on this wiki. This requires:
+	 * - MW 1.48+ (`supportedBlockParams.deferred`)
+	 * - multiblocks enabled
+	 * - the `deferredblock` right
+	 *
+	 * @returns {boolean}
+	 */
+	canDeferBlocks() {
+		return supportedBlockParams.deferred && wgEnableMultiBlocks && this.isAllowed('deferredblock');
+	}
+
+	/**
 	 * @returns {boolean}
 	 */
 	canHideUser() {
@@ -2099,7 +2133,7 @@ class PermissionManager {
  * @type {ReadonlySet<string>}
  */
 PermissionManager.usedRights = new Set([
-	'block', 'hideuser', 'apihighlimits',
+	'block', 'deferredblock', 'hideuser', 'apihighlimits',
 ]);
 
 class BlockLookup {
@@ -2295,6 +2329,8 @@ class BlockLookup {
 			autoblock: res.autoblock,
 			noemail: res.noemail,
 			hidden: res.hidename,
+			'block-hidden': res.hidename, // T414188
+			deferred: !!res.deferred, // BC: Introduced in MW 1.48
 			allowusertalk: res.allowusertalk,
 			partial: res.partial,
 			restrictions: [],
@@ -2865,7 +2901,7 @@ class Messages {
 	 *
 	 * @template {keyof LoadedMessages} K
 	 * @param {K} key Key of the message to retrieve.
-	 * @param {(string|number)[]} [params] Positional parameters for replacements.
+	 * @param {(string|number|undefined)[]} [params] Positional parameters for replacements.
 	 * @param {object} [options] Additional options.
 	 * @param {import('./window/AjaxBlock').StringMethodKeys<mw.Message>} [options.method='text']
 	 * Method of `mw.message` to use. Defaults to `text`.
@@ -3116,8 +3152,9 @@ Messages.i18n = {
 		'ajaxblock-dialog-block-label-partial': 'Partial block',
 		'ajaxblock-dialog-block-label-option-autoblock': 'Apply autoblock',
 		'ajaxblock-dialog-message-nonactive-id': 'The block with ID <b>#$1</b> specified by this link is no longer active and has been ignored.',
-		'ajaxblock-dialog-message-existingblocks': '<b>This user already has active block(s).</b> Select the block you want to update.',
-		'ajaxblock-dialog-message-existingblocks-canadd': '<b>This user already has active block(s).</b> Select the block you want to update, or check "{{int:block-create}}" to add a new block.',
+		'ajaxblock-dialog-message-existingblocks': '<b>This user has {{PLURAL:$1|an existing block|existing blocks}}.</b> Select the block you want to update.',
+		'ajaxblock-dialog-message-existingblocks-canadd': '<b>This user has {{PLURAL:$1|an existing block|existing blocks}}.</b> Select the block you want to update, or check "{{int:block-create}}" to add a new block.',
+		'ajaxblock-dialog-message-existingblocks-single': 'This user has an existing block. The block log entry is provided below for reference:',
 		'ajaxblock-dialog-message-existingblocks-unblock': 'Select the block you want to remove.',
 		'ajaxblock-dialog-message-existingblocks-dialogonly': '<b>This action must be performed via this dialog.</b> One-click execution is not supported.',
 		'ajaxblock-dialog-message-predefinedparams-block': 'This link contains predefined block parameters.',
@@ -3137,6 +3174,7 @@ Messages.i18n = {
 		'ajaxblock-notify-error-cannotopendialog': 'Unable to open the $1 dialog because there are pending operations currently being processed. Please wait for them to finish and try again.',
 		'ajaxblock-notify-error-cannotopendialog-oneclick': 'This link must be executed via the dialog, but could not open it because there are pending operations currently being processed. Please wait for them to finish and try again.',
 		'ajaxblock-notify-error-paramapplier-presetsnotready': 'AjaxBlock is still loading block presets. Please try again in a few seconds. If this error occurs frequently, consider removing page restrictions from your presets.',
+		'ajaxblock-notify-warning-notdeferred': 'The block on <b>$1</b> was <b>not deferred</b> and has taken effect immediately. Please review the block settings.',
 		'ajaxblock-notify-warning-paramapplier-filtered-top': 'Filtered invalid block parameter values:',
 		'ajaxblock-notify-warning-paramapplier-filtered-pages': 'Page restrictions',
 		'ajaxblock-notify-warning-paramapplier-filtered-namespaces': 'Namespace restrictions',
@@ -3145,6 +3183,9 @@ Messages.i18n = {
 		'ajaxblock-confirm-block-noexpiry': 'Block with <b>no expiry</b> specified (defaults to "{{int:infiniteblock}}")',
 		'ajaxblock-confirm-block-hardblock': 'Apply a <b>hardblock</b>',
 		'ajaxblock-confirm-block-hideuser': 'Block with <b>"Hide user" enabled</b>',
+		'ajaxblock-confirm-block-deferred': 'Apply a <b>deferred block</b>',
+		'ajaxblock-confirm-block-undefer': '<b>Undefer</b> the deferred block',
+		'ajaxblock-confirm-block-deferraldropped': 'Apply an <b>immediate block</b> because deferred blocks are unavailable',
 		'ajaxblock-confirm-block-reblock': '<b>Overwrite</b> the existing block',
 		'ajaxblock-confirm-block-newblock': '<b>Add</b> a new block',
 		'ajaxblock-confirm-block-self': 'Block <b>yourself</b>',
@@ -3182,6 +3223,8 @@ Messages.i18n = {
 		'ajaxblock-config-label-warning-block-noexpiry': 'When performing a block with no expiry specified',
 		'ajaxblock-config-label-warning-block-hardblock': 'When performing a hardblock',
 		'ajaxblock-config-label-warning-block-hideuser': 'When performing a hideuser block',
+		'ajaxblock-config-label-warning-block-deferred': 'When performing a deferred block',
+		'ajaxblock-config-label-warning-block-undefer': 'When undeferring a deferred block',
 		'ajaxblock-config-label-warning-block-reblock': 'When overwriting an existing block',
 		'ajaxblock-config-label-warning-block-newblock': 'When adding a new block',
 		'ajaxblock-config-label-warning-block-self': 'When performing a block on the performer themselves',
@@ -3204,6 +3247,7 @@ Messages.i18n = {
 		'ajaxblock-config-placeholder-presetreasons-target': 'Add user types',
 		'ajaxblock-config-notice-presetreasons-additionaloptions': 'In the dialog, some of the options below may be hidden depending on the target and user permissions.',
 		'ajaxblock-config-title-presetreasons-hideuser-pseudodisabled': 'You cannot hide users on this project. If you have permission on another project, you can change this setting from this interface.',
+		'ajaxblock-config-title-presetreasons-deferredblock-pseudodisabled': 'You cannot perform deferred blocks on this project. If you have permission on another project, you can change this setting from this interface.',
 		'ajaxblock-config-label-presetreasons-add': 'Add preset',
 		'ajaxblock-config-label-presetreasons-delete': 'Delete preset',
 		'ajaxblock-config-confirm-presetreasons-empty': 'The following empty presets will be removed before saving the options. Do you want to continue?',
@@ -3244,8 +3288,9 @@ Messages.i18n = {
 		'ajaxblock-dialog-block-label-partial': '部分ブロック',
 		'ajaxblock-dialog-block-label-option-autoblock': '自動ブロックを適用',
 		'ajaxblock-dialog-message-nonactive-id': 'このリンクで指定されたID <b>#$1</b> のブロックは既に解除されているため、無視されました。',
-		'ajaxblock-dialog-message-existingblocks': '<b>この利用者は既にブロックされています。</b>更新するブロックを選択してください。',
-		'ajaxblock-dialog-message-existingblocks-canadd': '<b>この利用者は既にブロックされています。</b>更新するブロックを選択するか、「{{int:block-create}}」をチェックして新しいブロックを追加してください。',
+		'ajaxblock-dialog-message-existingblocks': '<b>この利用者には既存のブロック設定があります。</b>更新するブロックを選択してください。',
+		'ajaxblock-dialog-message-existingblocks-canadd': '<b>この利用者には既存のブロック設定があります。</b>更新するブロックを選択するか、「{{int:block-create}}」をチェックして新しいブロックを追加してください。',
+		'ajaxblock-dialog-message-existingblocks-single': 'この利用者には既存のブロック設定があります。ブロック記録は以下の通りです:',
 		'ajaxblock-dialog-message-existingblocks-unblock': '解除するブロックを選択してください。',
 		'ajaxblock-dialog-message-existingblocks-dialogonly': '<b>この操作はダイアログから行う必要があります。</b>ワンクリック操作は実行できません。',
 		'ajaxblock-dialog-message-predefinedparams-block': 'このリンクには事前定義されたブロックパラメータがあります。',
@@ -3265,6 +3310,7 @@ Messages.i18n = {
 		'ajaxblock-notify-error-cannotopendialog': '実行中の処理が存在するため、$1ダイアログを開けません。処理の完了後に再度お試しください。',
 		'ajaxblock-notify-error-cannotopendialog-oneclick': 'このリンクはダイアログからの実行が必要ですが、実行中の処理が存在するためダイアログを開けませんでした。処理の完了後に再度お試しください。',
 		'ajaxblock-notify-error-paramapplier-presetsnotready': 'AjaxBlockはブロックプリセットを読み込み中です。数秒おいてからもう一度お試しください。このエラーが頻繁に発生する場合、プリセットからページ制限を除去することを検討してください。',
+		'ajaxblock-notify-warning-notdeferred': '<b>$1</b>に遅延ブロックを適用できず、<b>即時ブロック</b>が実行されました。ブロック設定を確認してください。',
 		'ajaxblock-notify-warning-paramapplier-filtered-top': '無効なブロック設定の値を除外しました:',
 		'ajaxblock-notify-warning-paramapplier-filtered-pages': 'ページ制限',
 		'ajaxblock-notify-warning-paramapplier-filtered-namespaces': '名前空間制限',
@@ -3273,6 +3319,9 @@ Messages.i18n = {
 		'ajaxblock-confirm-block-noexpiry': '<b>有効期限未指定</b>でブロック（既定値「{{int:infiniteblock}}」）',
 		'ajaxblock-confirm-block-hardblock': '<b>ハードブロック</b>を適用',
 		'ajaxblock-confirm-block-hideuser': '<b>「利用者名を隠す」</b>を有効にしてブロック',
+		'ajaxblock-confirm-block-deferred': '<b>遅延ブロック</b>を適用',
+		'ajaxblock-confirm-block-undefer': '遅延ブロックを<b>非遅延</b>に変更',
+		'ajaxblock-confirm-block-deferraldropped': '遅延ブロックを適用できないため<b>即時ブロック</b>として実行',
 		'ajaxblock-confirm-block-reblock': '既存のブロックを<b>上書き</b>',
 		'ajaxblock-confirm-block-newblock': '新しいブロックを<b>追加</b>',
 		'ajaxblock-confirm-block-self': '<b>自分自身</b>をブロック',
@@ -3310,6 +3359,8 @@ Messages.i18n = {
 		'ajaxblock-config-label-warning-block-noexpiry': '有効期限を指定せずにブロックを実行する場合',
 		'ajaxblock-config-label-warning-block-hardblock': 'ハードブロックを実行する場合',
 		'ajaxblock-config-label-warning-block-hideuser': '利用者名を非表示にするブロックを実行する場合',
+		'ajaxblock-config-label-warning-block-deferred': '遅延ブロックを実行する場合',
+		'ajaxblock-config-label-warning-block-undefer': '遅延ブロックを非遅延にする場合',
 		'ajaxblock-config-label-warning-block-reblock': '既存のブロックを上書きする場合',
 		'ajaxblock-config-label-warning-block-newblock': '新たにブロックを追加する場合',
 		'ajaxblock-config-label-warning-block-self': '実行者自身をブロックする場合',
@@ -3332,6 +3383,7 @@ Messages.i18n = {
 		'ajaxblock-config-placeholder-presetreasons-target': '利用者種別を追加',
 		'ajaxblock-config-notice-presetreasons-additionaloptions': 'ダイアログ上では、対象と利用者権限に応じて以下のオプションのいくつかは非表示になる場合があります。',
 		'ajaxblock-config-title-presetreasons-hideuser-pseudodisabled': 'あなたはこのプロジェクトで利用者を秘匿できません。別プロジェクトで権限を有している場合、このインターフェースから設定を変更できます。',
+		'ajaxblock-config-title-presetreasons-deferredblock-pseudodisabled': 'あなたはこのプロジェクトで遅延ブロックを実行できません。別プロジェクトで権限を有している場合、このインターフェースから設定を変更できます。',
 		'ajaxblock-config-label-presetreasons-add': 'プリセットを追加',
 		'ajaxblock-config-label-presetreasons-delete': 'プリセットを削除',
 		'ajaxblock-config-confirm-presetreasons-empty': '以下の空のプリセットは、設定の保存前に除去されます。続行しますか？',
@@ -3861,12 +3913,13 @@ function AjaxBlockDialogFactory() {
 					classes: ['ajaxblock-dialog-blockselector'],
 					items: options,
 				});
-				if (field instanceof BlockUser && field.getTargetField().canAddBlock()) {
-					// Uncheck "add block" when a radio option is selected
+				if (field instanceof BlockUser) {
 					blockSelector.on('select', (selectedOptions) => {
-						if (selectedOptions) {
+						// Uncheck "add block" when a radio option is selected
+						if (selectedOptions && field.getTargetField().canAddBlock()) {
 							field.cbAddBlock.setSelected(false);
 						}
+						field.refreshDeferredBlockAvailability();
 					});
 				}
 				msgKey = data.type === 'unblock'
@@ -3878,19 +3931,20 @@ function AjaxBlockDialogFactory() {
 				msgType = 'warning';
 				$logLines = blockSelector.$element;
 			} else {
-				msgKey = data.target.isAnon()
-					? 'blocked-notice-logextract-anon'
-					: 'blocked-notice-logextract';
+				msgKey = 'ajaxblock-dialog-message-existingblocks-single';
 				msgType = 'notice';
 				$logLines = options;
+			}
+			if (field instanceof BlockUser) {
+				// The block data has been refreshed and the block selector may have been added
+				field.refreshDeferredBlockAvailability();
 			}
 
 			const $label = $('<span>').append(
 				$('<span>')
 					.addClass('ajaxblock-dialog-logline-header')
-					.append(
-						Messages.get(msgKey, [/** @type {string} */(data.target.getUsername())])
-					),
+					// $1 is only used by messages for the block selector
+					.append(Messages.get(msgKey, Array.isArray(options) ? [options.length] : [])),
 				document.createElement('br'),
 				$logLines
 			);
@@ -4599,6 +4653,21 @@ class BlockField extends WatchUserField {
 			label: $('<b>').text(Messages.get('ipbhidename')),
 			align: 'inline',
 		});
+		/**
+		 * @type {OO.ui.CheckboxInputWidget}
+		 * @readonly
+		 */
+		this.cbDeferredBlock = new OO.ui.CheckboxInputWidget();
+		/**
+		 * @type {OO.ui.FieldLayout}
+		 * @readonly
+		 * @protected
+		 */
+		this.cbDeferredBlockContainer = new OO.ui.FieldLayout(this.cbDeferredBlock, {
+			// This message only exists in MW 1.48+; the field is always hidden if unsupported
+			label: supportedBlockParams.deferred ? Messages.get('ipb-deferred') : '',
+			align: 'inline',
+		});
 
 		this.$element.prepend(
 			this.mainFieldset.$element,
@@ -4624,6 +4693,7 @@ class BlockField extends WatchUserField {
 			this.cbAutoblockContainer,
 			this.cbHardblockContainer,
 			this.cbHideUserContainer,
+			this.cbDeferredBlockContainer,
 		], 0);
 
 		this.initializeFields(onResize);
@@ -4763,6 +4833,16 @@ class BlockField extends WatchUserField {
 			this.cbUserTalk.setDisabled(false);
 		}
 		return this;
+	}
+
+	/**
+	 * Sets the value of the {@link cbDeferredBlock} checkbox.
+	 *
+	 * @param {boolean} deferred
+	 * @returns {void}
+	 */
+	setDeferred(deferred) {
+		this.cbDeferredBlock.setSelected(deferred);
 	}
 
 	/**
@@ -5332,6 +5412,24 @@ class BlockUser extends BlockField {
 		super({ onResize, enableReasonSuffix: true });
 
 		/**
+		 * The value of {@link cbDeferredBlock} to restore when the checkbox is re-enabled.
+		 * See {@link refreshDeferredBlockAvailability}.
+		 *
+		 * @type {boolean}
+		 * @private
+		 */
+		this.retainedDeferred = false;
+		/**
+		 * Whether the last applied parameters requested a deferred block, but the option was
+		 * dropped because deferred blocks are unavailable to the user on this wiki.
+		 * See {@link setDeferred}.
+		 *
+		 * @type {boolean}
+		 * @private
+		 */
+		this.deferralDropped = false;
+
+		/**
 		 * @type {InstanceType<ReturnType<typeof AjaxBlockDialogFactory>>}
 		 * @readonly
 		 * @private
@@ -5401,6 +5499,7 @@ class BlockUser extends BlockField {
 			if (selected && blockSelector) {
 				blockSelector.selectItem();
 			}
+			this.refreshDeferredBlockAvailability();
 		});
 
 		// Insert the preset selector field
@@ -5437,6 +5536,72 @@ class BlockUser extends BlockField {
 	}
 
 	/**
+	 * Gets the existing block to be updated, or `null` if a new block will be created
+	 * or if the block to update has not been selected yet.
+	 *
+	 * @returns {?ApiResponseQueryListBlocks}
+	 * @private
+	 */
+	getTargetBlock() {
+		if (this.targetField.canAddBlock() && this.cbAddBlock.isSelected()) {
+			return null;
+		}
+		const blockSelector = this.targetField.getBlockSelector();
+		let id = this.targetField.getCurrentId();
+		if (blockSelector) {
+			const item = blockSelector.findFirstSelectedItem();
+			id = item && /** @type {number} */ (item.getData());
+		}
+		return id ? this.dialog.getBlockLookup().getBlockById(id) : null;
+	}
+
+	/**
+	 * Refreshes the enabled state of the {@link cbDeferredBlock} checkbox.
+	 *
+	 * If an existing non-deferred block is to be updated, the checkbox is unchecked and disabled,
+	 * since such a block cannot be converted into a deferred one.
+	 *
+	 * The selected state is retained while the checkbox is disabled and restored afterwards.
+	 * Field values are carried over to other targets, and losing this one would unexpectedly
+	 * turn a deferred block into an immediate block.
+	 *
+	 * @returns {void}
+	 */
+	refreshDeferredBlockAvailability() {
+		if (!AjaxBlockServices.getPermissionManager().canDeferBlocks()) {
+			return;
+		}
+		const block = this.getTargetBlock();
+		const wasDisabled = this.cbDeferredBlock.isDisabled();
+		if (block && !block.deferred) {
+			if (!wasDisabled) {
+				this.retainedDeferred = this.cbDeferredBlock.isSelected();
+				this.cbDeferredBlock.setSelected(false).setDisabled(true);
+			}
+		} else if (wasDisabled) {
+			this.cbDeferredBlock.setDisabled(false).setSelected(this.retainedDeferred);
+		}
+	}
+
+	/**
+	 * @inheritdoc
+	 * @override
+	 * @param {boolean} deferred
+	 */
+	setDeferred(deferred) {
+		const canDefer = AjaxBlockServices.getPermissionManager().canDeferBlocks();
+		this.deferralDropped = deferred && !canDefer;
+		deferred = deferred && canDefer;
+
+		if (this.cbDeferredBlock.isDisabled()) {
+			// Applied when the checkbox is re-enabled
+			this.retainedDeferred = deferred;
+		} else {
+			super.setDeferred(deferred);
+		}
+	}
+
+	/**
 	 * @param {BlockTarget} target
 	 * @returns {TargetHandler}
 	 */
@@ -5446,6 +5611,7 @@ class BlockUser extends BlockField {
 
 		// Adjust the visibility of field items
 		target.requireType();
+		const permManager = AjaxBlockServices.getPermissionManager();
 		if (target.isAnon()) {
 			this.cbAutoblockContainer.toggle(false);
 			this.cbAutoblock.setSelected(false);
@@ -5456,15 +5622,22 @@ class BlockUser extends BlockField {
 			this.cbAutoblockContainer.toggle(true);
 			this.cbHardblockContainer.toggle(false);
 			this.cbHardblock.setSelected(false);
-			if (AjaxBlockServices.getPermissionManager().canHideUser()) {
+			if (permManager.canHideUser()) {
 				this.cbHideUserContainer.toggle(true);
 			} else {
 				this.cbHideUserContainer.toggle(false);
 				this.cbHideUser.setSelected(false);
 			}
 		}
+		if (permManager.canDeferBlocks()) {
+			this.cbDeferredBlockContainer.toggle(true);
+		} else {
+			this.cbDeferredBlockContainer.toggle(false);
+			this.cbDeferredBlock.setSelected(false);
+		}
 		this.cbAddBlockContainer.toggle(this.targetField.canAddBlock());
 		this.cbAddBlock.setSelected(false);
+		this.refreshDeferredBlockAvailability();
 
 		// Adjust the visibility of preset options
 		let applicablePresetExists = false;
@@ -5583,12 +5756,11 @@ class BlockUser extends BlockField {
 			warnings.push('ajaxblock-confirm-block-hardblock');
 		}
 
-		while (AjaxBlockServices.getPermissionManager().canHideUser() && data.target.isRegistered()) {
+		const permManager = AjaxBlockServices.getPermissionManager();
+		if (permManager.canHideUser() && data.target.isRegistered()) {
 			params.hidename = this.cbHideUser.isSelected();
-			if (!params.hidename) {
-				break;
-			}
-
+		}
+		if (params.hidename) {
 			// Will this block newly hide the user?
 			let needsWarning = false;
 			if (params.id !== undefined) {
@@ -5612,6 +5784,23 @@ class BlockUser extends BlockField {
 			if (needsWarning && config.isWarningEnabled('block-hideuser', context)) {
 				warnings.push('ajaxblock-confirm-block-hideuser');
 			}
+		}
+
+		if (permManager.canDeferBlocks()) {
+			params.deferred = this.cbDeferredBlock.isSelected();
+		}
+		const targetBlock = this.getTargetBlock();
+		if (targetBlock) {
+			if (targetBlock.deferred && !params.deferred && config.isWarningEnabled('block-undefer', context)) {
+				warnings.push('ajaxblock-confirm-block-undefer');
+			}
+		} else if (params.deferred) {
+			if (config.isWarningEnabled('block-deferred', context)) {
+				warnings.push('ajaxblock-confirm-block-deferred');
+			}
+		} else if (this.deferralDropped) {
+			// Not configurable, since the block would unexpectedly take effect immediately
+			warnings.push('ajaxblock-confirm-block-deferraldropped');
 		}
 
 		if (params.reblock && config.isWarningEnabled('block-reblock', context)) {
@@ -6208,19 +6397,39 @@ class BlockLog {
 	 * @private
 	 */
 	static getEntries(username, earliestTimestamp) {
-		return AjaxBlockServices.getApi().get({
+		const baseParams = {
 			list: 'logevents',
-			leprop: 'user|type|timestamp|parsedcomment|details',
-			letype: 'block',
+			leprop: 'ids|user|type|timestamp|parsedcomment|details',
 			leend: earliestTimestamp,
 			letitle: `User:${username}`,
 			lelimit: 'max',
 			uselang: AjaxBlockServices.getConfig().getLanguage(),
-		}).then(/** @param {ApiResponse} res */ (res, jqXHR) => {
-			if (res && res.query && res.query.logevents) {
-				return res.query.logevents;
-			}
-			return failAsEmptyResult(res, jqXHR);
+		};
+
+		const api = AjaxBlockServices.getApi();
+		/**
+		 * @param {'block' | 'deferredblock'} letype
+		 * @returns {JQuery.Promise<ApiResponseQueryListLogevents[]>}
+		 */
+		const request = (letype) => {
+			return api.get(Object.assign({ letype }, baseParams)).then(/** @param {ApiResponse} res */ (res, jqXHR) => {
+				if (res && res.query && res.query.logevents) {
+					return res.query.logevents;
+				}
+				return failAsEmptyResult(res, jqXHR);
+			});
+		};
+
+		const requests = [request('block')];
+		if (AjaxBlockServices.getPermissionManager().canDeferBlocks()) {
+			requests.push(request('deferredblock'));
+		}
+
+		return $.when(...requests).then((...lists) => {
+			const logevents = /** @type {ApiResponseQueryListLogevents[]} */ ([]).concat(...lists);
+			// getLogMap() expects anti-chronological order (same as the API default)
+			logevents.sort((a, b) => b.logid - a.logid);
+			return logevents;
 		});
 	}
 
@@ -6309,12 +6518,18 @@ class BlockLog {
 						continue;
 				}
 			}
-			if (typeof blockId !== 'number' || !blockIdMap.has(blockId) || log.action === 'unblock') {
+			if (
+				typeof blockId !== 'number' || !blockIdMap.has(blockId) ||
+				log.action === 'unblock' || log.action === 'materialize' ||
+				// Logs are anti-chronological: keep the first (= latest) entry for each block
+				ret.has(blockId)
+			) {
 				continue;
 			}
-			const { params, action, user, timestamp, parsedcomment } = log;
+			const { params, type, action, user, timestamp, parsedcomment } = log;
 			const { duration, flags, restrictions, finalTargetCount, sitewide, 'duration-l10n': duration_l10n } = params;
 			ret.set(blockId, {
+				type,
 				subtype: action,
 				timestamp: timestamp.replace(/Z$/, ''),
 				sitewide,
@@ -6380,6 +6595,27 @@ class BlockLog {
 	 * * `logentry-non-editing-block-reblock`
 	 *   * `"$1 {{GENDER:$2|changed}} block settings for {{GENDER:$4|$3}} for specified non-editing actions with an expiration time of $5 $6"`
 	 *
+	 * * `logentry-deferredblock-block`
+	 *   * `"$1 {{GENDER:$2|placed}} a deferred block on {{GENDER:$4|$3}} with an expiration time of $5 $6"`
+	 * * `logentry-deferredblock-block-multi`
+	 *   * `"$1 {{GENDER:$2|added}} a deferred block for {{GENDER:$4|$3}} with an expiration time of $5 $6"`
+	 * * `logentry-deferredblock-reblock`
+	 *   * `"$1 {{GENDER:$2|changed}} deferred block settings for {{GENDER:$4|$3}} with an expiration time of $5 $6"`
+	 *
+	 * * `logentry-partialdeferredblock-block`
+	 *   * `"$1 {{GENDER:$2|placed}} a deferred block on {{GENDER:$4|$3}} from $7 with an expiration time of $5 $6"`
+	 * * `logentry-partialdeferredblock-block-multi`
+	 *   * `"$1 {{GENDER:$2|added}} a deferred block for {{GENDER:$4|$3}} from $7 with an expiration time of $5 $6"`
+	 * * `logentry-partialdeferredblock-reblock`
+	 *   * `"$1 {{GENDER:$2|changed}} deferred block settings for {{GENDER:$4|$3}} blocking $7 with an expiration time of $5 $6"`
+	 *
+	 * * `logentry-non-editing-deferredblock-block`
+	 *   * `"$1 {{GENDER:$2|placed}} a deferred block on {{GENDER:$4|$3}} from specified non-editing actions with an expiration time of $5 $6"`
+	 * * `logentry-non-editing-deferredblock-block-multi`
+	 *   * `"$1 {{GENDER:$2|added}} a deferred block for {{GENDER:$4|$3}} from specified non-editing actions with an expiration time of $5 $6"`
+	 * * `logentry-non-editing-deferredblock-reblock`
+	 *   * `"$1 {{GENDER:$2|changed}} deferred block settings for {{GENDER:$4|$3}} for specified non-editing actions with an expiration time of $5 $6"`
+	 *
 	 * **Parameters**:
 	 * * `$1` - link to the user page of the user who performed the action
 	 * * `$2` - username of the user who performed the action (to be used with GENDER)
@@ -6407,7 +6643,7 @@ class BlockLog {
 	 * @private
 	 */
 	static create(blockId, data) {
-		const { subtype, timestamp, sitewide, count, performer, target, duration, flags, restrictions, parsedcomment } = data;
+		const { type, subtype, timestamp, sitewide, count, performer, target, duration, flags, restrictions, parsedcomment } = data;
 
 		/** @type {[string, string, string, string, string, string, string?]} */
 		const parameters = [
@@ -6420,7 +6656,7 @@ class BlockLog {
 		];
 
 		// Adapted from BlockLogFormatter::getMessageKey
-		const type = 'block';
+		/** @type {keyof MediaWikiMessages} */
 		let key = `logentry-${type}-${subtype}`;
 		if ((subtype === 'block' || subtype === 'reblock') && !sitewide) {
 			// message changes depending on whether there are editing restrictions or not
@@ -6436,10 +6672,10 @@ class BlockLog {
 		if (subtype === 'block' && count > 1) {
 			// logentry-block-block-multi, logentry-partialblock-block-multi,
 			// logentry-non-editing-block-block-multi
-			key += '-multi';
+			// @ts-expect-error Wrongly infers that "-reblock" messages could reach this path
+			key = `${key}-multi`;
 		}
 
-		// @ts-expect-error `key` is inferred as a string
 		const logline = Messages.get(key, parameters);
 		const comment = parsedcomment && Messages.plain('parentheses', [parsedcomment]);
 		const idLink = Messages.plain('parentheses', [
@@ -6458,6 +6694,15 @@ class BlockLog {
 	 * @private
 	 */
 	static formatFlags(flags) {
+		// Messages used here:
+		// - block-log-flags-angry-autoblock
+		// - block-log-flags-anononly
+		// - block-log-flags-hiddenname
+		// - block-log-flags-noautoblock
+		// - block-log-flags-nocreate
+		// - block-log-flags-noemail
+		// - block-log-flags-nousertalk
+		// - block-log-flags-deferred
 		const formatted = flags.map((f) => Messages.get(`block-log-flags-${f}`));
 		if (!formatted.length) return '';
 		return Messages.plain('parentheses', [formatted.join(Messages.plain('comma-separator'))]);
@@ -6667,11 +6912,11 @@ class ParamApplier {
 			return val.split('\n').filter((v) => v.trim());
 		};
 
-		let r;
+		const wpReason = params.get('wpReason');
 		return {
 			expiry: params.get('wpExpiry') || '',
 			reason: [
-				(r = params.get('wpReason')) === 'other' ? '' : r,
+				wpReason === 'other' ? '' : wpReason,
 				params.get('wpReason-other'),
 			].filter(Boolean).join(Messages.plain('colon-separator')),
 			hardblock: target.isAnon() && toPHPBool(params.get('wpHardBlock')),
@@ -6679,6 +6924,7 @@ class ParamApplier {
 			autoblock: target.isRegistered() && toPHPBool(params.get('wpAutoBlock')),
 			noemail: toPHPBool(params.get('wpDisableEmail')),
 			hidden: target.isRegistered() && AjaxBlockServices.getPermissionManager().canHideUser() && toPHPBool(params.get('wpHideUser')),
+			deferred: toPHPBool(params.get('wpDeferred')), // Permissions are checked in BlockUser.setDeferred()
 			nousertalk: toPHPBool(params.get('wpDisableUTEdit')),
 			partial: isPartial,
 			pagerestrictions: getRetrictionArray('wpPageRestrictions'),
@@ -6728,6 +6974,7 @@ class ParamApplier {
 			autoblock: !isAnon && block.autoblock,
 			noemail: block.noemail,
 			hidden: !isAnon && block.hidden,
+			deferred: !!block.deferred,
 			nousertalk: !block.allowusertalk,
 			partial: block.partial,
 			pagerestrictions: restr.pages ? restr.pages.map((obj) => obj.title) : [],
@@ -6786,6 +7033,9 @@ class ParamApplier {
 			hidden: {
 				getter: (v) => this.translateBoolForTarget(v, 'hidden', targetType),
 				setter: blockField.cbHideUser.setSelected.bind(blockField.cbHideUser),
+			},
+			deferred: {
+				setter: blockField.setDeferred.bind(blockField),
 			},
 			nousertalk: {
 				setter: blockField.cbUserTalk.setSelected.bind(blockField.cbUserTalk),
@@ -7132,6 +7382,7 @@ class ParamApplier {
 			(params.anononly !== undefined && params.anononly !== !predefinedParams.hardblock) ||
 			(params.autoblock !== undefined && params.autoblock !== predefinedParams.autoblock) ||
 			(params.hidename !== undefined && params.hidename !== predefinedParams.hidden) ||
+			(params.deferred !== undefined && params.deferred !== predefinedParams.deferred) ||
 			(predefinedParams.watchuser !== null && !!params.watchuser !== predefinedParams.watchuser) ||
 			params.partial !== predefinedParams.partial ||
 			this.restrictionsDiffer(params.pagerestrictions, predefinedParams.pagerestrictions) ||
@@ -7189,6 +7440,7 @@ ParamApplier.supportedSearchParams = {
 		'wpDisableUTEdit',
 		'wpAutoBlock',
 		'wpHideUser',
+		'wpDeferred',
 		'wpHardBlock',
 		'wpWatch',
 	]),
@@ -7423,6 +7675,7 @@ BlockPreset.default = {
 		autoblock: true,
 		noemail: false,
 		hidden: false,
+		deferred: false,
 		nousertalk: false,
 		partial: false,
 		pagerestrictions: [],
@@ -7440,6 +7693,7 @@ BlockPreset.default = {
 		autoblock: true,
 		noemail: false,
 		hidden: false,
+		deferred: false,
 		nousertalk: false,
 		partial: false,
 		pagerestrictions: [],
@@ -7457,6 +7711,7 @@ BlockPreset.default = {
 		autoblock: false,
 		noemail: false,
 		hidden: false,
+		deferred: false,
 		nousertalk: false,
 		partial: false,
 		pagerestrictions: [],
@@ -7478,6 +7733,7 @@ BlockPreset.baseJSON = {
 	autoblock: false,
 	noemail: false,
 	hidden: false,
+	deferred: false,
 	nousertalk: false,
 	partial: false,
 	pagerestrictions: [],
@@ -8777,6 +9033,9 @@ class AjaxBlockConfigWarningOptions {
 
 			this.map[key] = { cbOneClick, cbDialog };
 
+			// Only hide the rows for unsupported features, so that their values are retained on save
+			const isDeferredKey = key === 'block-deferred' || key === 'block-undefer';
+
 			$tbody.append(
 				$('<tr>').append(
 					// Messages used here:
@@ -8784,6 +9043,8 @@ class AjaxBlockConfigWarningOptions {
 					// - ajaxblock-config-label-warning-block-noexpiry
 					// - ajaxblock-config-label-warning-block-hardblock
 					// - ajaxblock-config-label-warning-block-hideuser
+					// - ajaxblock-config-label-warning-block-deferred
+					// - ajaxblock-config-label-warning-block-undefer
 					// - ajaxblock-config-label-warning-block-reblock
 					// - ajaxblock-config-label-warning-block-newblock
 					// - ajaxblock-config-label-warning-block-self
@@ -8795,7 +9056,7 @@ class AjaxBlockConfigWarningOptions {
 					$('<td>').text(Messages.get(`ajaxblock-config-label-warning-${key}`)),
 					$('<td>').append(cbOneClick.$element),
 					$('<td>').append(cbDialog.$element)
-				)
+				).toggle(supportedBlockParams.deferred || !isDeferredKey)
 			);
 		}
 
@@ -8992,6 +9253,14 @@ AjaxBlockConfigWarningOptions.defaults = {
 			oneclick: true,
 			dialog: true,
 		},
+		'block-deferred': {
+			oneclick: true,
+			dialog: true,
+		},
+		'block-undefer': {
+			oneclick: true,
+			dialog: true,
+		},
 		'block-reblock': {
 			oneclick: true,
 			dialog: false,
@@ -9041,6 +9310,14 @@ AjaxBlockConfigWarningOptions.defaults = {
 		'block-hideuser': {
 			oneclick: true,
 			dialog: true,
+		},
+		'block-deferred': {
+			oneclick: false,
+			dialog: false,
+		},
+		'block-undefer': {
+			oneclick: false,
+			dialog: false,
 		},
 		'block-reblock': {
 			oneclick: false,
@@ -9387,6 +9664,7 @@ class AjaxBlockConfigBlockPresetOptionsField extends BlockField {
 			domain,
 		} = options;
 		const forcedBaseColor = { color: 'var(--color-base, #202122)' };
+		const permManager = AjaxBlockServices.getPermissionManager();
 
 		/**
 		 * @type {boolean}
@@ -9395,25 +9673,31 @@ class AjaxBlockConfigBlockPresetOptionsField extends BlockField {
 		 */
 		this.isDefault = BlockPreset.isDefaultName(presetName);
 		/**
-		 * The state of the "hide user" option:
+		 * The states of conditional field options:
 		 * - `'enabled'`: The option should be enabled because the user has the required permission.
 		 * - `'disabled'`: The option should be disabled because the user lacks the required permission.
 		 * - `'conditional'`: The option should be "pseudo-disabled" because the user lacks the required
 		 *     permission on the current wiki but may have it on another wiki.
 		 *
-		 * @type {'enabled' | 'disabled' | 'conditional'}
+		 * @type {Record<'hideUser' | 'deferredBlock', 'enabled' | 'disabled' | 'conditional'>}
 		 * @readonly
 		 * @private
 		 */
-		this.hideUserState = (() => {
-			if (AjaxBlockServices.getPermissionManager().canHideUser()) {
-				return 'enabled';
+		this.conditionalFields = typedEntries({
+			hideUser: () => permManager.canHideUser(),
+			deferredBlock: () => permManager.canDeferBlocks(),
+		}).reduce((acc, [key, canEnable]) => {
+			let val;
+			if (canEnable()) {
+				val = 'enabled';
 			} else if (domain === 'global') {
-				return 'conditional';
+				val = 'conditional';
 			} else {
-				return 'disabled';
+				val = 'disabled';
 			}
-		})();
+			acc[key] = val;
+			return acc;
+		}, Object.create(null));
 		/**
 		 * @type {OO.ui.TextInputWidget}
 		 * @readonly
@@ -9524,19 +9808,35 @@ class AjaxBlockConfigBlockPresetOptionsField extends BlockField {
 	 * @private
 	 */
 	initialize() {
-		if (this.hideUserState === 'disabled') {
-			this.cbHideUser.setSelected(false).setDisabled(true);
-		} else if (this.hideUserState === 'conditional') {
-			const $icon = $('<img>')
-				.addClass('ajaxblock-config-hideuser-pseudodisabled')
-				.prop({
-					src: '//upload.wikimedia.org/wikipedia/commons/thumb/4/4e/OOjs_UI_icon_error-destructive.svg/40px-OOjs_UI_icon_error-destructive.svg.png',
-					title: Messages.get('ajaxblock-config-title-presetreasons-hideuser-pseudodisabled'),
-				});
-			this.cbHideUserContainer.$label
-				.prepend($icon)
-				.css({ color: 'var(--color-disabled, #a2a9b1)' });
-		}
+		typedEntries({
+			hideUser: {
+				checkbox: this.cbHideUser,
+				container: this.cbHideUserContainer,
+				titleKey: /** @type {const} */ ('ajaxblock-config-title-presetreasons-hideuser-pseudodisabled'),
+			},
+			deferredBlock: {
+				checkbox: this.cbDeferredBlock,
+				container: this.cbDeferredBlockContainer,
+				titleKey: /** @type {const} */ ('ajaxblock-config-title-presetreasons-deferredblock-pseudodisabled'),
+			},
+		}).forEach(([key, { checkbox, container, titleKey }]) => {
+			const state = this.conditionalFields[key];
+			if (state === 'disabled') {
+				checkbox.setSelected(false).setDisabled(true);
+			} else if (state === 'conditional') {
+				const $icon = $('<img>')
+					.addClass('ajaxblock-config-pseudodisabled')
+					.prop({
+						src: '//upload.wikimedia.org/wikipedia/commons/thumb/4/4e/OOjs_UI_icon_error-destructive.svg/40px-OOjs_UI_icon_error-destructive.svg.png',
+						title: Messages.get(titleKey),
+					});
+				container.$label
+					.prepend($icon)
+					.css({ color: 'var(--color-disabled, #a2a9b1)' });
+			}
+		});
+		// Only hide the field, so that the value in global presets is retained on save
+		this.cbDeferredBlockContainer.toggle(supportedBlockParams.deferred);
 
 		this.presetNameInput.on('change', (value) => {
 			this.collapsibleFieldset.setPresetName(value);
@@ -9577,7 +9877,7 @@ class AjaxBlockConfigBlockPresetOptionsField extends BlockField {
 			this.cbHardblock.setSelected(false);
 		}
 
-		this.setHideUserLocked(this.hideUserState === 'disabled' || !includesRegistered)
+		this.setHideUserLocked(this.conditionalFields.hideUser === 'disabled' || !includesRegistered)
 			.refreshHideUserAvailability();
 
 		return this;
@@ -9662,7 +9962,8 @@ class AjaxBlockConfigBlockPresetOptionsField extends BlockField {
 				nocreate: this.cbCreateAccount.isSelected(),
 				autoblock: this.cbAutoblock.isSelected(),
 				noemail: this.cbSendEmail.isSelected(),
-				hidden: this.hideUserState !== 'disabled' && this.cbHideUser.isSelected(),
+				hidden: this.conditionalFields.hideUser !== 'disabled' && this.cbHideUser.isSelected(),
+				deferred: this.conditionalFields.deferredBlock !== 'disabled' && this.cbDeferredBlock.isSelected(),
 				nousertalk: this.cbUserTalk.isSelected(),
 				partial: this.cbPartialBlock.isSelected(),
 				pagerestrictions: this.getPageRestrictions(),

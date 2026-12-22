@@ -350,9 +350,13 @@ interface ApiResponseQueryListBlocks {
 }
 
 export interface ApiResponseQueryListLogevents {
+	logid: number;
+	pageid: number;
+	logpage: number;
+	revid?: number;
 	params: ApiResponseQueryListLogeventsParams;
-	type: 'block';
-	action: 'block' | 'reblock' | 'unblock';
+	type: 'block' | 'deferredblock';
+	action: 'block' | 'reblock' | 'unblock' | 'materialize';
 	user: string;
 	timestamp: string;
 	parsedcomment: string;
@@ -434,7 +438,15 @@ export interface CategorizedUsername {
 	coveredBy?: string[];
 }
 
-export type BlockFlags = 'angry-autoblock' | 'anononly' | 'hiddenname' | 'noautoblock' | 'nocreate' | 'noemail' | 'nousertalk';
+export type BlockFlags =
+	| 'angry-autoblock'
+	| 'anononly'
+	| 'hiddenname'
+	| 'noautoblock'
+	| 'nocreate'
+	| 'noemail'
+	| 'nousertalk'
+	| 'deferred';
 
 /**
  * Map of block IDs to log information to construct a log line.
@@ -442,6 +454,7 @@ export type BlockFlags = 'angry-autoblock' | 'anononly' | 'hiddenname' | 'noauto
 export type BlockLogMap = Map<number, BlockLogMapValue>;
 
 export interface BlockLogMapValue {
+	type: 'block' | 'deferredblock';
 	subtype: 'block' | 'reblock';
 	/**
 	 * The ISO timestamp at which the block was applied.
