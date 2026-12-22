@@ -5,7 +5,7 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.2.0
+ * @version 2.2.1
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
@@ -17,7 +17,7 @@
 (() => {
 // **********************************************************************
 
-const VERSION = '2.2.0';
+const VERSION = '2.2.1';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -30,7 +30,8 @@ if (window.ajaxBlockLoaded) {
 window.ajaxBlockLoaded = true;
 
 // Ensure the user is registered
-if (!mw.config.get('wgUserId') || mw.config.get('wgUserIsTemp')) {
+const wgUserId = mw.config.get('wgUserId');
+if (!wgUserId || mw.config.get('wgUserIsTemp')) {
 	return;
 }
 
@@ -1437,7 +1438,7 @@ const _storageKeys = {
 	enableMultiblocks: 'AjaxBlock-enableMultiblocks',
 	languageAutonyms: 'AjaxBlock-languageAutonyms',
 	ltaNames: 'AjaxBlock-ltaNames',
-	permissions: 'AjaxBlock-permissions',
+	permissions: 'AjaxBlock-permissions-' + wgUserId,
 	supportedBlockParams: 'AjaxBlock-supportedBlockParams',
 };
 /**
