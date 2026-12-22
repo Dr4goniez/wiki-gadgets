@@ -5,7 +5,7 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.2.3
+ * @version 2.2.4
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
@@ -17,7 +17,7 @@
 (() => {
 // **********************************************************************
 
-const VERSION = '2.2.3';
+const VERSION = '2.2.4';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -4326,9 +4326,10 @@ class BlockField extends WatchUserField {
 	 * @param {OnResize} [options.onResize]
 	 * @param {boolean} [options.omitMainLabel] Default: `false`
 	 * @param {boolean} [options.enableReasonSuffix] Default: `false`
+	 * @param {string[]} [options.customReasons] Passed to {@link insertCustomReasons}
 	 */
 	constructor(options = {}) {
-		const { onResize = () => {}, omitMainLabel = false, enableReasonSuffix = false } = options;
+		const { onResize = () => {}, omitMainLabel = false, enableReasonSuffix = false, customReasons } = options;
 		super(onResize);
 
 		const supportsIndefReasonDropdown = Messages.supportsIndefReasonDropdown();
@@ -4697,14 +4698,15 @@ class BlockField extends WatchUserField {
 			this.cbDeferredBlockContainer,
 		], 0);
 
-		this.initializeFields(onResize);
+		this.initializeFields(onResize, customReasons);
 	}
 
 	/**
 	 * @param {OnResize} onResize
+	 * @param {string[]} [customReasons]
 	 * @private
 	 */
-	initializeFields(onResize) {
+	initializeFields(onResize, customReasons) {
 		// Initialize expiry as "infinity"
 		DropdownUtil.selectInfinity(this.expiry);
 
@@ -4758,7 +4760,7 @@ class BlockField extends WatchUserField {
 		this.partialBlockLayout.toggle(false);
 
 		this.setUpEventListeners(onResize);
-		this.insertCustomReasons();
+		this.insertCustomReasons(customReasons);
 	}
 
 	/**
@@ -7994,6 +7996,8 @@ class AjaxBlockConfigStore {
 	getCustomReasons(action, domain) {
 		if (domain) {
 			return this.customReasons[domain][action].data.slice();
+		} else if (this.customReasons.local[action].override) {
+			return this.customReasons.local[action].data.slice();
 		} else {
 			return Array.from(
 				new Set([
@@ -9618,8 +9622,13 @@ class AjaxBlockConfigBlockPresetOptions extends AjaxBlockConfigDomainOptions {
 				data.merged.set(preset, instance);
 			}
 		}
+
+		// Only merge customized local presets, so that unmodified defaults don't overwrite the global ones
+		const customized = AjaxBlockConfigStore.compactPresets(data.local, true);
 		for (const [preset, instance] of data.local) {
-			data.merged.set(preset, instance);
+			if (customized.has(preset)) {
+				data.merged.set(preset, instance);
+			}
 		}
 
 		return { data, override: overrideGlobal };
@@ -9656,7 +9665,13 @@ class AjaxBlockConfigBlockPresetOptionsField extends BlockField {
 	 * @param {BlockPresetOptionsFieldOptions} options
 	 */
 	constructor(options) {
-		super({ omitMainLabel: true });
+		super({
+			omitMainLabel: true,
+			// Global presets can only use global reasons
+			customReasons: options.domain === 'global'
+				? AjaxBlockServices.getConfig().getCustomReasons('block', 'global')
+				: undefined,
+		});
 
 		const {
 			collapsed = false,
