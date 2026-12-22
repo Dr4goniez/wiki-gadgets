@@ -5,7 +5,7 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.2.4
+ * @version 2.2.5
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
@@ -17,7 +17,7 @@
 (() => {
 // **********************************************************************
 
-const VERSION = '2.2.4';
+const VERSION = '2.2.5';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -264,8 +264,17 @@ class AjaxBlock {
 				continue;
 			}
 
+			let prefixedTitle = rawTitle;
+			if (needsDecode) {
+				try {
+					prefixedTitle = decodeURIComponent(rawTitle);
+				} catch (_) {
+					// Not valid UTF-8 (e.g. a legacy EUC-JP URL)
+					continue;
+				}
+			}
 			// Regular expressions for page aliases use underscores
-			const prefixedTitle = (needsDecode ? decodeURIComponent(rawTitle) : rawTitle).replace(/ /g, '_');
+			prefixedTitle = prefixedTitle.replace(/ /g, '_');
 
 			// Check whether this is a link to Special:Block or Special:Unblock
 			const mSpecial = this.regex.special.exec(prefixedTitle);
@@ -2385,7 +2394,7 @@ class BlockLookup {
 	 * allowing the user to retry the operation. `false` indicates a terminal failure.
 	 */
 	updateFromFailedBlock(code, _params) {
-		return BlockLookup.retryableBlockErrors.has(code);
+		return BlockLookup.RETRYABLE_BLOCK_ERRORS.has(code);
 	}
 
 	/**
@@ -2395,7 +2404,7 @@ class BlockLookup {
 	 * allowing the user to retry the operation. `false` indicates a terminal failure.
 	 */
 	updateFromFailedUnblock(code, params) {
-		if (!BlockLookup.retryableUnblockErrors.has(code)) {
+		if (!BlockLookup.RETRYABLE_UNBLOCK_ERRORS.has(code)) {
 			return false;
 		}
 
@@ -2409,7 +2418,7 @@ class BlockLookup {
 				this.data.splice(index, 1);
 				this.mapData();
 			}
-		} else if (code === 'ipb_cant_unblock') {
+		} else if (code === 'cantunblock') {
 			if (params.id !== undefined) {
 				const index = this.idMap.get(params.id);
 				if (index !== undefined) {
@@ -2450,14 +2459,19 @@ class BlockLookup {
 		});
 	}
 }
-BlockLookup.retryableBlockErrors = new Set([
+/**
+ * @type {ReadonlySet<string>}
+ */
+BlockLookup.RETRYABLE_BLOCK_ERRORS = new Set([
+	// Note: These are API error codes, which may differ from the message keys used
+	// in MediaWiki core (see ApiMessageTrait::$messageMap)
 	'http',
 	// Requires user modifications via the dialog
-	'ipb_expiry_invalid',
+	'invalidexpiry',
 	'ipb_expiry_old',
 	'cant-block-nonexistent-page',
 
-	// Note: "ipb_already_blocked" is NOT retryable. This error occurs when:
+	// Note: "alreadyblocked" is NOT retryable. This error occurs when:
 	// 1. Another user has blocked the target after the page was loaded, or
 	// 2. The requested block does not change any existing restrictions
 	//
@@ -2465,12 +2479,15 @@ BlockLookup.retryableBlockErrors = new Set([
 	//   which is not currently supported.
 	// - Case #2 is prevented by validation, so it should not occur.
 ]);
-BlockLookup.retryableUnblockErrors = new Set([
+/**
+ * @type {ReadonlySet<string>}
+ */
+BlockLookup.RETRYABLE_UNBLOCK_ERRORS = new Set([
 	'http',
 	// The block ID is incorrect or the block with the ID has already been lifted
 	'nosuchblockid',
 	// The block may have already been lifted
-	'ipb_cant_unblock',
+	'cantunblock',
 ]);
 
 class BlockTarget {
