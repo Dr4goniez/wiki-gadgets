@@ -377,6 +377,8 @@ export interface ApiResponseQueryListLogeventsParamsRestrictions {
 	pages?: ApiResponseQueryListLogeventsParamsRestrictionsPages[];
 	namespaces?: number[];
 	actions?: BlockableActions[];
+	/** Since MW 1.47 */
+	createpagenamespaces?: number[];
 }
 
 interface ApiResponseQueryListLogeventsParamsRestrictionsPages {

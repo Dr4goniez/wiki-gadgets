@@ -136,6 +136,8 @@ export interface ApiResponseQueryListBlocksRestrictions {
 	pages?: ApiResponseQueryListBlocksPages[];
 	namespaces?: number[];
 	actions?: string[];
+	/** Since MW 1.47 */
+	createpagenamespaces?: number[];
 }
 
 interface ApiResponseQueryListBlocksPages {
@@ -209,6 +211,8 @@ export interface ApiResponseBlock {
 	partial: boolean;
 	pagerestrictions: string[] | null;
 	namespacerestrictions: number[] | null;
+	/** Since MW 1.47 */
+	createpagenamespacerestrictions?: number[] | null;
 	actionrestrictions: string[] | null;
 }
 
@@ -301,6 +305,7 @@ export interface AjaxBlockMessages {
 	'ajaxblock-notify-warning-paramapplier-filtered-top': string;
 	'ajaxblock-notify-warning-paramapplier-filtered-pages': string;
 	'ajaxblock-notify-warning-paramapplier-filtered-namespaces': string;
+	'ajaxblock-notify-warning-paramapplier-filtered-createpagenamespaces': string;
 	'ajaxblock-confirm-block-noreason': string;
 	'ajaxblock-confirm-block-noexpiry': string;
 	'ajaxblock-confirm-block-hardblock': string;
@@ -472,6 +477,11 @@ export interface MediaWikiMessages {
 	// 'ipb-action-move': string;
 	// 'ipb-action-thanks': string;
 	// 'ipb-action-upload': string;
+
+	// For page creation restrictions (MW 1.47+)
+	'ipb-createpage-namespaces-label': string;
+	'block-createpage-namespaces-placeholder': string;
+	'logentry-partialblock-block-createpage-ns': string;
 }
 
 /**
@@ -514,6 +524,8 @@ export interface PartialBlockParams {
 	partial: boolean;
 	pagerestrictions?: string[];
 	namespacerestrictions?: string[];
+	/** Since MW 1.47 */
+	createpagenamespacerestrictions?: string[];
 	actionrestrictions?: string[];
 }
 
@@ -594,6 +606,7 @@ export interface ParamApplierBlockParams extends ParamApplierWatchParams {
 	partial: boolean;
 	pagerestrictions: string[];
 	namespacerestrictions: number[] | string[];
+	createpagenamespacerestrictions: number[] | string[];
 	actionrestrictions: string[];
 }
 
@@ -618,6 +631,7 @@ export interface BlockParamApplierHandler {
 	partial: ParamApplierHandler<boolean>;
 	pagerestrictions: ParamApplierHandler<string[]>;
 	namespacerestrictions: ParamApplierHandler<string[], number[] | string[]>;
+	createpagenamespacerestrictions: ParamApplierHandler<string[], number[] | string[]>;
 	actionrestrictions: ParamApplierHandler<string[]>;
 	watchuser: ParamApplierHandler<boolean | null>;
 	watchlistexpiry: ParamApplierHandler<string | null>;
@@ -692,7 +706,7 @@ export interface BlockParamApplierContextOptions {
 	scriptName?: boolean;
 }
 
-export type BlockParamApplierInvalidRestrictionMap = Partial<Record<'pages' | 'namespaces', Set<string>>>;
+export type BlockParamApplierInvalidRestrictionMap = Partial<Record<'pages' | 'namespaces' | 'createpagenamespaces', Set<string>>>;
 
 export interface BlockPresetJson {
 	name: string;

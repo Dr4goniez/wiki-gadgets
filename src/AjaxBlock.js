@@ -5,7 +5,7 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.0.9
+ * @version 2.1.0
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
@@ -17,7 +17,7 @@
 (() => {
 // **********************************************************************
 
-const VERSION = '2.0.9';
+const VERSION = '2.1.0';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -51,7 +51,15 @@ if (wgCanonicalSpecialPageName === 'Block' || wgCanonicalSpecialPageName === 'Un
 const wgUserName = /** @type {string} */ (mw.config.get('wgUserName'));
 const wgNamespaceIds = mw.config.get('wgNamespaceIds');
 const wgWikiID = mw.config.get('wgWikiID');
+const wgFormattedNamespaces = mw.config.get('wgFormattedNamespaces');
 let wgEnableMultiBlocks = false;
+/**
+ * Optional `action=block` parameters and whether they are supported on this wiki.
+ * Detected via `action=paraminfo` in {@link AjaxBlockServices.initialize}.
+ */
+const supportedBlockParams = {
+	createpagenamespacerestrictions: false, // MW 1.47+
+};
 const EXPIRY_INFINITE = 'infinity';
 
 class AjaxBlock {
@@ -427,8 +435,16 @@ class AjaxBlock {
 				// - ipb-action-move
 				// - ipb-action-thanks
 				// - ipb-action-upload
-				// @ts-expect-error r is inferred as a string
-				...AjaxBlockServices.getActionRestrictions().map((r) => `ipb-action-${r}`),
+				...(/** @type {(keyof MediaWikiMessages)[]} */ (AjaxBlockServices.getActionRestrictions().map((r) => `ipb-action-${r}`))),
+
+				// For page creation restrictions (MW 1.47+)
+				// Request these only if supported, since missing messages are never cached
+				// and would otherwise be re-requested on every page load
+				...(/** @type {(keyof MediaWikiMessages)[]} */ (supportedBlockParams.createpagenamespacerestrictions ? [
+					'ipb-createpage-namespaces-label',
+					'block-createpage-namespaces-placeholder',
+					'logentry-partialblock-block-createpage-ns',
+				] : [])),
 			])
 		).then(() => {});
 	}
@@ -1319,6 +1335,7 @@ class AjaxBlock {
 					partial: !!params.partial,
 					pagerestrictions: params.pagerestrictions ? params.pagerestrictions : [],
 					namespacerestrictions: params.namespacerestrictions ? params.namespacerestrictions.map((n) => +n) : [],
+					createpagenamespacerestrictions: params.createpagenamespacerestrictions ? params.createpagenamespacerestrictions.map((n) => +n) : [],
 					actionrestrictions: params.actionrestrictions ? params.actionrestrictions : [],
 				};
 				if (params.watchlistexpiry) {
@@ -1400,6 +1417,7 @@ const _storageKeys = {
 	languageAutonyms: 'AjaxBlock-languageAutonyms',
 	ltaNames: 'AjaxBlock-ltaNames',
 	permissions: 'AjaxBlock-permissions',
+	supportedBlockParams: 'AjaxBlock-supportedBlockParams',
 };
 /**
  * @template T
@@ -1413,6 +1431,7 @@ const _storageKeys = {
  * @prop {NullableFalseable<Services['languageAutonyms']>} languageAutonyms
  * @prop {NullableFalseable<Services['ltaNames']>} ltaNames
  * @prop {NullableFalseable<{ rights: readonly string[]; localBlockingGroups: readonly string[]; }>} permissions
+ * @prop {NullableFalseable<typeof supportedBlockParams>} supportedBlockParams
  */
 
 class AjaxBlockServices {
@@ -1490,6 +1509,19 @@ class AjaxBlockServices {
 		if (typeof cachedMbEnabled === 'string') {
 			wgEnableMultiBlocks = cachedMbEnabled === '1';
 			mbEnabledKnown = true;
+		}
+
+		// Cached support status of optional block parameters
+		const optionalParams = typedKeys(supportedBlockParams);
+		let optionalParamsKnown = false;
+		/** @type {CashedServiceData['supportedBlockParams']} */
+		const cachedParams = mw.storage.getObject(_storageKeys.supportedBlockParams);
+		// Ignore caches created before a new parameter was added to the list
+		if (isObject(cachedParams) && optionalParams.every((key) => typeof cachedParams[key] === 'boolean')) {
+			for (const key of optionalParams) {
+				supportedBlockParams[key] = cachedParams[key];
+			}
+			optionalParamsKnown = true;
 		}
 
 		// Cached language information
@@ -1625,7 +1657,7 @@ class AjaxBlockServices {
 		}
 
 		// Fetch paraminfo if needed
-		if (!this.hasService('actionRestrictions') || !mbEnabledKnown) {
+		if (!this.hasService('actionRestrictions') || !mbEnabledKnown || !optionalParamsKnown) {
 			requests.push(
 				api.get({
 					action: 'paraminfo',
@@ -1635,6 +1667,16 @@ class AjaxBlockServices {
 					if (!mod || mod.name !== 'block') {
 						return failAsEmptyResult(res, jqXHR);
 					}
+
+					for (const key of optionalParams) {
+						supportedBlockParams[key] = mod.parameters.some(({ name }) => name === key);
+					}
+					mw.storage.setObject(
+						_storageKeys.supportedBlockParams,
+						supportedBlockParams,
+						// Re-check sooner if anything is unsupported, so that new features become available soon
+						daysInSeconds(Object.values(supportedBlockParams).every(Boolean) ? 7 : 1)
+					);
 
 					const done = () => {
 						return this.hasService('actionRestrictions') && mbEnabledKnown;
@@ -2257,7 +2299,7 @@ class BlockLookup {
 			partial: res.partial,
 			restrictions: [],
 		};
-		if (res.pagerestrictions || res.namespacerestrictions || res.actionrestrictions) {
+		if (res.pagerestrictions || res.namespacerestrictions || res.createpagenamespacerestrictions || res.actionrestrictions) {
 			/** @type {ApiResponseQueryListBlocksRestrictions} */
 			const restr = Object.create(null);
 			if (res.pagerestrictions) {
@@ -2268,6 +2310,9 @@ class BlockLookup {
 			}
 			if (res.namespacerestrictions) {
 				restr.namespaces = res.namespacerestrictions;
+			}
+			if (res.createpagenamespacerestrictions) {
+				restr.createpagenamespaces = res.createpagenamespacerestrictions;
 			}
 			if (res.actionrestrictions) {
 				restr.actions = res.actionrestrictions;
@@ -3095,6 +3140,7 @@ Messages.i18n = {
 		'ajaxblock-notify-warning-paramapplier-filtered-top': 'Filtered invalid block parameter values:',
 		'ajaxblock-notify-warning-paramapplier-filtered-pages': 'Page restrictions',
 		'ajaxblock-notify-warning-paramapplier-filtered-namespaces': 'Namespace restrictions',
+		'ajaxblock-notify-warning-paramapplier-filtered-createpagenamespaces': 'Page creation namespace restrictions',
 		'ajaxblock-confirm-block-noreason': 'Block with <b>no reason</b> specified',
 		'ajaxblock-confirm-block-noexpiry': 'Block with <b>no expiry</b> specified (defaults to "{{int:infiniteblock}}")',
 		'ajaxblock-confirm-block-hardblock': 'Apply a <b>hardblock</b>',
@@ -3222,6 +3268,7 @@ Messages.i18n = {
 		'ajaxblock-notify-warning-paramapplier-filtered-top': '無効なブロック設定の値を除外しました:',
 		'ajaxblock-notify-warning-paramapplier-filtered-pages': 'ページ制限',
 		'ajaxblock-notify-warning-paramapplier-filtered-namespaces': '名前空間制限',
+		'ajaxblock-notify-warning-paramapplier-filtered-createpagenamespaces': 'ページ作成名前空間の制限',
 		'ajaxblock-confirm-block-noreason': '<b>理由未指定</b>でブロック',
 		'ajaxblock-confirm-block-noexpiry': '<b>有効期限未指定</b>でブロック（既定値「{{int:infiniteblock}}」）',
 		'ajaxblock-confirm-block-hardblock': '<b>ハードブロック</b>を適用',
@@ -3938,15 +3985,7 @@ function AjaxBlockDialogFactory() {
 
 			if (field instanceof BlockUser) {
 				// Disallow settings that would result in an ipb-empty-block error
-				if (
-					field.cbPartialBlock.isSelected() &&
-					field.getPageRestrictions().length === 0 &&
-					field.getNamespaceRestrictions().length === 0 &&
-					field.getActionRestrictions().length === 0 &&
-					!field.cbCreateAccount.isSelected() &&
-					!field.cbSendEmail.isSelected() &&
-					!field.cbUserTalk.isSelected()
-				) {
+				if (field.isEmptyBlock()) {
 					mw.notify(Messages.get('ajaxblock-notify-error-emptyblock'), { type: 'error' });
 					return false;
 				}
@@ -3972,6 +4011,7 @@ function AjaxBlockDialogFactory() {
 					// indicates that validation failed (getValue() doesn't pick up such values, though)
 					field.partialBlockPages.clearFlags().clearInput();
 					field.partialBlockNamespaces.clearFlags().clearInput();
+					field.partialBlockCreatePageNamespaces.clearFlags().clearInput();
 				}
 			});
 		}
@@ -4404,6 +4444,16 @@ class BlockField extends WatchUserField {
 			placeholder: Messages.get('block-namespaces-placeholder'),
 		});
 		/**
+		 * @type {mw.widgets.NamespacesMultiselectWidget}
+		 * @readonly
+		 */
+		this.partialBlockCreatePageNamespaces = new mw.widgets.NamespacesMultiselectWidget({
+			// This message only exists in MW 1.47+; the field is hidden if unsupported
+			placeholder: supportedBlockParams.createpagenamespacerestrictions
+				? Messages.get('block-createpage-namespaces-placeholder')
+				: '',
+		});
+		/**
 		 * @type {Record<string, OO.ui.CheckboxInputWidget>}
 		 * @readonly
 		 */
@@ -4427,6 +4477,13 @@ class BlockField extends WatchUserField {
 					label: Messages.get('ipb-namespaces-label'),
 					align: 'top',
 				}),
+				// Only hide the field if unsupported, so that the value in global presets is retained on save
+				new OO.ui.FieldLayout(this.partialBlockCreatePageNamespaces, {
+					label: supportedBlockParams.createpagenamespacerestrictions
+						? Messages.get('ipb-createpage-namespaces-label')
+						: '',
+					align: 'top',
+				}).toggle(supportedBlockParams.createpagenamespacerestrictions),
 				...Object.entries(this.partialBlockActions).map(([action, checkbox]) => {
 					return new OO.ui.FieldLayout(checkbox, {
 						// Messages used here:
@@ -5173,6 +5230,11 @@ class BlockField extends WatchUserField {
 			options.namespacerestrictions = /** @type {string[]} */ (namespaces);
 		}
 
+		const createPageNamespaces = this.getCreatePageNamespaceRestrictions();
+		if (supportedBlockParams.createpagenamespacerestrictions && createPageNamespaces.length) {
+			options.createpagenamespacerestrictions = createPageNamespaces;
+		}
+
 		const actions = this.getActionRestrictions();
 		if (actions.length) {
 			options.actionrestrictions = actions;
@@ -5187,6 +5249,10 @@ class BlockField extends WatchUserField {
 
 	getNamespaceRestrictions() {
 		return /** @type {string[]} */ (this.partialBlockNamespaces.getValue());
+	}
+
+	getCreatePageNamespaceRestrictions() {
+		return /** @type {string[]} */ (this.partialBlockCreatePageNamespaces.getValue());
 	}
 
 	getActionRestrictions() {
@@ -5416,6 +5482,23 @@ class BlockUser extends BlockField {
 	}
 
 	/**
+	 * Checks whether the current settings would result in an `ipb-empty-block` error.
+	 *
+	 * @returns {boolean}
+	 */
+	isEmptyBlock() {
+		const params = this.getPartialBlockParams();
+		return params.partial &&
+			!params.pagerestrictions &&
+			!params.namespacerestrictions &&
+			!params.createpagenamespacerestrictions &&
+			!params.actionrestrictions &&
+			!this.cbCreateAccount.isSelected() &&
+			!this.cbSendEmail.isSelected() &&
+			!this.cbUserTalk.isSelected();
+	}
+
+	/**
 	 * Builds parameters to the unblock API.
 	 *
 	 * @param {BlockLink} data
@@ -5449,10 +5532,7 @@ class BlockUser extends BlockField {
 			this.getWatchUserParams()
 		);
 
-		if (
-			params.partial && !params.pagerestrictions && !params.namespacerestrictions && !params.actionrestrictions &&
-			!params.nocreate && !params.noemail && params.allowusertalk
-		) {
+		if (this.isEmptyBlock()) {
 			mw.notify(Messages.get('ajaxblock-notify-error-emptyblock'), { type: 'error' });
 			return null;
 		}
@@ -6317,6 +6397,9 @@ class BlockLog {
 	 *   * `logentry-partialblock-block-action` (`"the {{PLURAL:$1|action|actions}} $2"`)
 	 *     * `$1` - number of actions
 	 *     * `$2` - list of actions
+	 *   * `logentry-partialblock-block-createpage-ns` (MW 1.47+)
+	 *     * `$1` - number of namespaces
+	 *     * `$2` - list of namespaces
 	 *
 	 * @param {number} blockId
 	 * @param {BlockLogMapValue} data
@@ -6390,7 +6473,7 @@ class BlockLog {
 	static formatRestrictions(restrictions) {
 		/** @type {string[]} */
 		const $7 = [];
-		const { pages, namespaces, actions } = restrictions;
+		const { pages, namespaces, actions, createpagenamespaces } = restrictions;
 		if (pages && pages.length) {
 			const num = String(pages.length);
 			const list = pages.map(({ page_title }) => Messages.wikilink(page_title));
@@ -6399,9 +6482,7 @@ class BlockLog {
 		}
 		if (namespaces && namespaces.length) {
 			const num = String(namespaces.length);
-			const nsMap = Object.assign({}, mw.config.get('wgFormattedNamespaces'));
-			nsMap[0] = Messages.get('blanknamespace');
-			const list = namespaces.map((ns) => nsMap[ns]);
+			const list = this.formatNamespaces(namespaces);
 			const msg = Messages.get('logentry-partialblock-block-ns', [num, Messages.listToText(list)]);
 			$7.push(msg);
 		}
@@ -6417,7 +6498,28 @@ class BlockLog {
 			const msg = Messages.get('logentry-partialblock-block-action', [num, Messages.listToText(list)]);
 			$7.push(msg);
 		}
+		// The message is loaded only if the restriction is known to be supported. The cached support status
+		// can be outdated right after a MediaWiki upgrade, in which case Messages.get() would throw
+		if (supportedBlockParams.createpagenamespacerestrictions && createpagenamespaces && createpagenamespaces.length) {
+			const num = String(createpagenamespaces.length);
+			const list = this.formatNamespaces(createpagenamespaces);
+			const msg = Messages.get('logentry-partialblock-block-createpage-ns', [num, Messages.listToText(list)]);
+			$7.push(msg);
+		}
 		return $7;
+	}
+
+	/**
+	 * Converts namespace IDs to localized namespace names.
+	 *
+	 * @param {number[]} namespaces
+	 * @returns {string[]}
+	 * @private
+	 */
+	static formatNamespaces(namespaces) {
+		return namespaces.map((ns) => {
+			return ns === 0 ? Messages.get('blanknamespace') : wgFormattedNamespaces[ns];
+		});
 	}
 
 	// ---- Copy end ----
@@ -6581,6 +6683,7 @@ class ParamApplier {
 			partial: isPartial,
 			pagerestrictions: getRetrictionArray('wpPageRestrictions'),
 			namespacerestrictions: getRetrictionArray('wpNamespaceRestrictions'),
+			createpagenamespacerestrictions: getRetrictionArray('wpCreatePageNamespaceRestrictions'),
 			actionrestrictions: [],
 			watchuser: toPHPBool(params.get('wpWatch')),
 			watchlistexpiry: null,
@@ -6629,6 +6732,7 @@ class ParamApplier {
 			partial: block.partial,
 			pagerestrictions: restr.pages ? restr.pages.map((obj) => obj.title) : [],
 			namespacerestrictions: restr.namespaces ? restr.namespaces.slice() : [],
+			createpagenamespacerestrictions: restr.createpagenamespaces ? restr.createpagenamespaces.slice() : [],
 			actionrestrictions: restr.actions ? restr.actions.slice() : [],
 			watchuser: block.watchlist !== undefined ? block.watchlist : null,
 			watchlistexpiry: block.watchlistexpiry !== undefined ? block.watchlistexpiry : null,
@@ -6771,35 +6875,12 @@ class ParamApplier {
 				},
 			},
 			namespacerestrictions: {
-				getter: (namespaces) => {
-					/**
-					 * @type {Set<string>}
-					 * XXX: MwWidgetsNamespacesMenuOptionWidget.data is a string
-					 */
-					let values;
-
-					if (isNumberArray(namespaces)) {
-						values = new Set(namespaces.map(String));
-					} else {
-						// Array of numeral strings parsed from a URL query param
-						values = new Set();
-						const /** @type {Set<string>} */ invalidValues = new Set();
-						for (let ns of namespaces) {
-							ns = ns.trim();
-							if (/^\d+$/.test(ns) && this.isValidNamespaceRestrictionValue(+ns)) {
-								values.add(ns); // Namespace IDs are stored as strings
-							} else {
-								invalidValues.add(ns);
-							}
-						}
-						if (invalidValues.size) {
-							invalidRestrictions.namespaces = invalidValues;
-						}
-					}
-
-					return [...values];
-				},
+				getter: (v) => this.filterNamespaceRestrictions(v, 'namespaces', invalidRestrictions),
 				setter: blockField.partialBlockNamespaces.setValue.bind(blockField.partialBlockNamespaces),
+			},
+			createpagenamespacerestrictions: {
+				getter: (v) => this.filterNamespaceRestrictions(v, 'createpagenamespaces', invalidRestrictions),
+				setter: blockField.partialBlockCreatePageNamespaces.setValue.bind(blockField.partialBlockCreatePageNamespaces),
 			},
 			actionrestrictions: {
 				setter: (values) => {
@@ -6965,6 +7046,7 @@ class ParamApplier {
 					// Messages used here:
 					// - ajaxblock-notify-warning-paramapplier-filtered-pages
 					// - ajaxblock-notify-warning-paramapplier-filtered-namespaces
+					// - ajaxblock-notify-warning-paramapplier-filtered-createpagenamespaces
 					Messages.get(`ajaxblock-notify-warning-paramapplier-filtered-${restriction}`),
 					separator.colon,
 					Messages.listToText([...invalidSet].map((val) => `<code>${val}</code>`))
@@ -6981,6 +7063,44 @@ class ParamApplier {
 			$ul
 		);
 		mw.notify($msg, Object.assign({ type: 'warn', autoHideSeconds: 'long' }, notifOptions));
+	}
+
+	/**
+	 * Converts namespace restrictions to widget values, filtering out invalid ones.
+	 *
+	 * @param {number[] | string[]} namespaces
+	 * @param {'namespaces' | 'createpagenamespaces'} restriction
+	 * @param {BlockParamApplierInvalidRestrictionMap} invalidRestrictions A map to register invalid values, if any.
+	 * @returns {string[]}
+	 * @private
+	 */
+	static filterNamespaceRestrictions(namespaces, restriction, invalidRestrictions) {
+		/**
+		 * @type {Set<string>}
+		 * XXX: MwWidgetsNamespacesMenuOptionWidget.data is a string
+		 */
+		let values;
+
+		if (isNumberArray(namespaces)) {
+			values = new Set(namespaces.map(String));
+		} else {
+			// Array of numeral strings parsed from a URL query param
+			values = new Set();
+			const /** @type {Set<string>} */ invalidValues = new Set();
+			for (let ns of namespaces) {
+				ns = ns.trim();
+				if (/^\d+$/.test(ns) && this.isValidNamespaceRestrictionValue(+ns)) {
+					values.add(ns); // Namespace IDs are stored as strings
+				} else {
+					invalidValues.add(ns);
+				}
+			}
+			if (invalidValues.size) {
+				invalidRestrictions[restriction] = invalidValues;
+			}
+		}
+
+		return [...values];
 	}
 
 	/**
@@ -7015,7 +7135,8 @@ class ParamApplier {
 			(predefinedParams.watchuser !== null && !!params.watchuser !== predefinedParams.watchuser) ||
 			params.partial !== predefinedParams.partial ||
 			this.restrictionsDiffer(params.pagerestrictions, predefinedParams.pagerestrictions) ||
-			this.restrictionsDiffer(params.namespacerestrictions, predefinedParams.namespacerestrictions);
+			this.restrictionsDiffer(params.namespacerestrictions, predefinedParams.namespacerestrictions) ||
+			this.restrictionsDiffer(params.createpagenamespacerestrictions, predefinedParams.createpagenamespacerestrictions);
 			// this.restrictionsDiffer(params.actionrestrictions, predefinedParams.actionrestrictions);
 	}
 
@@ -7062,6 +7183,7 @@ ParamApplier.supportedSearchParams = {
 		'wpEditingRestriction',
 		'wpPageRestrictions',
 		'wpNamespaceRestrictions',
+		'wpCreatePageNamespaceRestrictions',
 		'wpCreateAccount', // Default: true
 		'wpDisableEmail',
 		'wpDisableUTEdit',
@@ -7077,7 +7199,7 @@ ParamApplier.supportedSearchParams = {
 	]),
 };
 ParamApplier.validNamespaceRestrictionValues = new Set(
-	Object.keys(mw.config.get('wgFormattedNamespaces')).reduce((acc, ns) => {
+	Object.keys(wgFormattedNamespaces).reduce((acc, ns) => {
 		const num = Number(ns);
 		if (num >= 0) {
 			acc.push(num);
@@ -7305,6 +7427,7 @@ BlockPreset.default = {
 		partial: false,
 		pagerestrictions: [],
 		namespacerestrictions: [],
+		createpagenamespacerestrictions: [],
 		actionrestrictions: [],
 		watchuser: false,
 		watchlistexpiry: EXPIRY_INFINITE,
@@ -7321,6 +7444,7 @@ BlockPreset.default = {
 		partial: false,
 		pagerestrictions: [],
 		namespacerestrictions: [],
+		createpagenamespacerestrictions: [],
 		actionrestrictions: [],
 		watchuser: false,
 		watchlistexpiry: EXPIRY_INFINITE,
@@ -7337,6 +7461,7 @@ BlockPreset.default = {
 		partial: false,
 		pagerestrictions: [],
 		namespacerestrictions: [],
+		createpagenamespacerestrictions: [],
 		actionrestrictions: [],
 		watchuser: false,
 		watchlistexpiry: EXPIRY_INFINITE,
@@ -7357,6 +7482,7 @@ BlockPreset.baseJSON = {
 	partial: false,
 	pagerestrictions: [],
 	namespacerestrictions: [],
+	createpagenamespacerestrictions: [],
 	actionrestrictions: [],
 	watchuser: false,
 	watchlistexpiry: EXPIRY_INFINITE,
@@ -9541,6 +9667,7 @@ class AjaxBlockConfigBlockPresetOptionsField extends BlockField {
 				partial: this.cbPartialBlock.isSelected(),
 				pagerestrictions: this.getPageRestrictions(),
 				namespacerestrictions: this.getNamespaceRestrictions(),
+				createpagenamespacerestrictions: this.getCreatePageNamespaceRestrictions(),
 				actionrestrictions: this.getActionRestrictions(),
 				watchuser: this.getWatchUser(),
 				watchlistexpiry: this.getWatchlistExpiry(),
