@@ -5,7 +5,7 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.2.2
+ * @version 2.2.3
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
@@ -17,7 +17,7 @@
 (() => {
 // **********************************************************************
 
-const VERSION = '2.2.2';
+const VERSION = '2.2.3';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -7301,7 +7301,7 @@ class ParamApplier {
 					// - ajaxblock-notify-warning-paramapplier-filtered-createpagenamespaces
 					Messages.get(`ajaxblock-notify-warning-paramapplier-filtered-${restriction}`),
 					separator.colon,
-					Messages.listToText([...invalidSet].map((val) => `<code>${val}</code>`))
+					Messages.listToText([...invalidSet].map((val) => `<code>${mw.html.escape(val)}</code>`))
 				)
 			);
 		}
