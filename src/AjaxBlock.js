@@ -5,7 +5,7 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.2.12
+ * @version 2.2.13
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
@@ -17,7 +17,7 @@
 (() => {
 // **********************************************************************
 
-const VERSION = '2.2.12';
+const VERSION = '2.2.13';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -1178,6 +1178,15 @@ class AjaxBlock {
 				: this.blockLookup.updateFromFailedUnblock(code, params);
 
 			mw.notify($error, { type: 'error', autoHideSeconds: 'long' });
+
+			const username = data.target.getUsername();
+			if (username && BlockLookup.OUTDATED_DATA_ERRORS.has(code)) {
+				// Get the latest data before restoring the links, so that the user can retry with it.
+				// Even if this fails, another attempt would only result in the same error.
+				await toNativePromise(this.blockLookup.refreshDataByUsername(username)).catch((e) => {
+					console.error('Failed to refresh block data', toErrorTuple(e)[1]);
+				});
+			}
 			options = { code, shouldLock: !linksRestorable };
 		} else if (params.action === 'block') {
 			const resBlock = /** @type {ApiResponseBlock} */ (result);
@@ -2548,14 +2557,12 @@ BlockLookup.RETRYABLE_BLOCK_ERRORS = new Set([
 	'invalidexpiry',
 	'ipb_expiry_old',
 	'cant-block-nonexistent-page',
-
-	// Note: "alreadyblocked" is NOT retryable. This error occurs when:
-	// 1. Another user has blocked the target after the page was loaded, or
-	// 2. The requested block does not change any existing restrictions
-	//
-	// - Case #1 would require fetching the latest block state asynchronously,
-	//   which is not currently supported.
-	// - Case #2 is prevented by validation, so it should not occur.
+	// Another user has blocked the target after the page was loaded. This error also occurs when
+	// the settings are the same as an existing block, but BlockUser.buildParams() prevents most
+	// such requests
+	'alreadyblocked',
+	// The block to update has already been lifted
+	'nosuchblockid',
 ]);
 /**
  * @type {ReadonlySet<string>}
@@ -2565,6 +2572,17 @@ BlockLookup.RETRYABLE_UNBLOCK_ERRORS = new Set([
 	// The block ID is incorrect or the block with the ID has already been lifted
 	'nosuchblockid',
 	// The block may have already been lifted
+	'cantunblock',
+]);
+/**
+ * Errors indicating that the stored block data may be outdated. The latest data should be
+ * fetched when any of these occurs.
+ *
+ * @type {ReadonlySet<string>}
+ */
+BlockLookup.OUTDATED_DATA_ERRORS = new Set([
+	'alreadyblocked',
+	'nosuchblockid',
 	'cantunblock',
 ]);
 
