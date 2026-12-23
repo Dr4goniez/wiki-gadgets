@@ -5,7 +5,7 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.2.10
+ * @version 2.2.11
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
@@ -17,7 +17,7 @@
 (() => {
 // **********************************************************************
 
-const VERSION = '2.2.10';
+const VERSION = '2.2.11';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -7508,7 +7508,13 @@ class ParamApplier {
 			console.error('Encountered unblock parameters for action="block"', predefinedParams);
 			return false;
 		}
-		return params.expiry !== predefinedParams.expiry ||
+		const predefinedExpiry = mw.util.isInfinity(predefinedParams.expiry)
+			? EXPIRY_INFINITE
+			: predefinedParams.expiry;
+
+		// `actionrestrictions` is intentionally not compared. Special:Block has no URL parameter for it,
+		// so the predefined value is always empty and doesn't represent what the link specifies.
+		return params.expiry !== predefinedExpiry ||
 			params.reason !== predefinedParams.reason ||
 			params.nocreate !== predefinedParams.nocreate ||
 			params.noemail !== predefinedParams.noemail ||
@@ -7522,7 +7528,6 @@ class ParamApplier {
 			this.restrictionsDiffer(params.pagerestrictions, predefinedParams.pagerestrictions) ||
 			this.restrictionsDiffer(params.namespacerestrictions, predefinedParams.namespacerestrictions) ||
 			this.restrictionsDiffer(params.createpagenamespacerestrictions, predefinedParams.createpagenamespacerestrictions);
-			// this.restrictionsDiffer(params.actionrestrictions, predefinedParams.actionrestrictions);
 	}
 
 	/**
@@ -7556,7 +7561,7 @@ class ParamApplier {
 			return true;
 		}
 		const paramValueSet = new Set(paramValues);
-		return predefined.every((v) => paramValueSet.has(v));
+		return !predefined.every((v) => paramValueSet.has(v));
 	}
 }
 ParamApplier.supportedSearchParams = {
