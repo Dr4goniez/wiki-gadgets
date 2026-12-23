@@ -304,6 +304,7 @@ export interface AjaxBlockMessages {
 	'ajaxblock-notify-error-ambiguousblock-canadd': string;
 	'ajaxblock-notify-error-notarget': string;
 	'ajaxblock-notify-error-emptyblock': string;
+	'ajaxblock-notify-error-sameblock': string;
 	'ajaxblock-notify-error-processing': string;
 	'ajaxblock-notify-error-linknotready': string;
 	'ajaxblock-notify-error-noblocklinks': string;

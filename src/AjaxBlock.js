@@ -5,7 +5,7 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.2.11
+ * @version 2.2.12
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
@@ -17,7 +17,7 @@
 (() => {
 // **********************************************************************
 
-const VERSION = '2.2.11';
+const VERSION = '2.2.12';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -3265,6 +3265,7 @@ Messages.i18n = {
 		'ajaxblock-notify-error-ambiguousblock-canadd': 'Select the block you want to update, or check "{{int:block-create}}" to add a new block.',
 		'ajaxblock-notify-error-notarget': 'This (un)block operation cannot be processed.',
 		'ajaxblock-notify-error-emptyblock': 'This would result in an empty block. Please add restrictions or uncheck "{{int:ajaxblock-dialog-block-label-partial}}".',
+		'ajaxblock-notify-error-sameblock': 'An existing block already has the same settings. Please change the block settings.',
 		'ajaxblock-notify-error-processing': 'This link is temporarily unprocessable because another operation is currently processing it.',
 		'ajaxblock-notify-error-linknotready': 'AjaxBlock is still initializing this link, or waiting for pending requests to complete. Please wait a moment and try again.',
 		'ajaxblock-notify-error-noblocklinks': 'No associated block links found.',
@@ -3402,6 +3403,7 @@ Messages.i18n = {
 		'ajaxblock-notify-error-ambiguousblock-canadd': '更新するブロックを選択するか、「{{int:block-create}}」をチェックして新しいブロックを追加してください。',
 		'ajaxblock-notify-error-notarget': 'このブロック・ブロック解除操作は処理できません。',
 		'ajaxblock-notify-error-emptyblock': 'このブロック設定では制限される操作がありません。制限を追加するか、「{{int:ajaxblock-dialog-block-label-partial}}」のチェックを外してください。',
+		'ajaxblock-notify-error-sameblock': '既存のブロックと設定内容が同じです。ブロック設定を変更してください。',
 		'ajaxblock-notify-error-processing': '別プロセスがこのリンクを処理中のため、操作が一時的に無効化されています。',
 		'ajaxblock-notify-error-linknotready': 'AjaxBlockがこのリンクを初期化中か、実行中の処理の完了を待っています。しばらく待ってから再度お試しください。',
 		'ajaxblock-notify-error-noblocklinks': '関連するブロックリンクが存在しません。',
@@ -5802,6 +5804,28 @@ class BlockUser extends BlockField {
 	}
 
 	/**
+	 * Checks whether the given parameters are the same as the settings of an existing block.
+	 *
+	 * Such parameters would result in an "alreadyblocked" error, both when updating a block and
+	 * when adding a new one. Watch options are ignored since they aren't part of block settings.
+	 *
+	 * @param {BlockParams} params
+	 * @returns {boolean}
+	 * @private
+	 */
+	isSameAsExistingBlock(params) {
+		const targetBlock = this.getTargetBlock();
+		const blocks = targetBlock
+			? [targetBlock]
+			: (params.user && this.dialog.getCurrentBlockLookup().getBlocksByUsername(params.user)) || [];
+		return blocks.some((block) => {
+			const current = ParamApplier.createBlockParamsFromApiResponse(block, this.presetType);
+			return !ParamApplier.blockParamsDiffer(params, current) &&
+				!ParamApplier.restrictionsDiffer(params.actionrestrictions, current.actionrestrictions);
+		});
+	}
+
+	/**
 	 * Builds parameters to the unblock API.
 	 *
 	 * @param {BlockLink} data
@@ -5923,6 +5947,12 @@ class BlockUser extends BlockField {
 		if (permManager.canDeferBlocks()) {
 			params.deferred = this.cbDeferredBlock.isSelected();
 		}
+
+		if (this.isSameAsExistingBlock(params)) {
+			mw.notify(Messages.get('ajaxblock-notify-error-sameblock'), { type: 'error' });
+			return null;
+		}
+
 		const targetBlock = this.getTargetBlock();
 		if (targetBlock) {
 			if (targetBlock.deferred && !params.deferred && config.isWarningEnabled('block-undefer', context)) {
@@ -7550,7 +7580,6 @@ class ParamApplier {
 	 * @param {string[] | undefined} paramValues
 	 * @param {string[] | number[]} predefined
 	 * @returns {boolean}
-	 * @private
 	 */
 	static restrictionsDiffer(paramValues, predefined) {
 		paramValues = paramValues || [];
