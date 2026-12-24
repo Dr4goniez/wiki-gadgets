@@ -1,5 +1,6 @@
 import { XOR, DeepReadonly } from 'ts-essentials';
 import { ApiResponseQueryListLogevents } from './InvestigateHelper';
+import { ApiResponseQueryMetaSiteinfoNamespaces } from './MarkBLocked';
 
 declare global {
 	interface Window {
@@ -97,6 +98,7 @@ interface ApiResponseQuery {
 		[code: string]: ApiResponseQueryMetaLanguageinfo;
 	};
 	logevents?: ApiResponseQueryListLogevents[];
+	namespaces?: Record<string, ApiResponseQueryMetaSiteinfoNamespaces>;
 	specialpagealiases?: ApiResponseQueryMetaSiteinfoSpecialpagealiases[];
 	usergroups?: ApiResponseQueryMetaSiteinfoUsergroups[];
 	userinfo?: ApiResponseQueryMetaUserinfoRights;

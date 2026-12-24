@@ -5,7 +5,7 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.3.0
+ * @version 2.3.1
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
@@ -17,7 +17,7 @@
 (() => {
 // **********************************************************************
 
-const VERSION = '2.3.0';
+const VERSION = '2.3.1';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -1552,6 +1552,7 @@ AjaxBlock.linkRestorationTimeoutMap = new Map();
  * @prop {mw.Api} api
  * @prop {readonly string[]} actionRestrictions
  * @prop {Record<BlockPageNames, readonly string[]>} blockPageAliases
+ * @prop {Readonly<Record<string, string>>} canonicalNamespaces
  * @prop {AjaxBlockConfigStore} config
  * @prop {Record<AjaxBlockLanguages, string>} languageAutonyms
  * @prop {Record<'vip' | 'lta', readonly string[]>} ltaNames
@@ -1574,6 +1575,7 @@ const _services = Object.create(null);
 const _storageKeys = {
 	actionRestrictions: 'AjaxBlock-actionRestrictions',
 	blockPageAliases: 'AjaxBlock-blockPageAliases',
+	canonicalNamespaces: 'AjaxBlock-canonicalNamespaces',
 	enableMultiblocks: 'AjaxBlock-enableMultiblocks',
 	languageAutonyms: 'AjaxBlock-languageAutonyms',
 	ltaNames: 'AjaxBlock-ltaNames',
@@ -1588,6 +1590,7 @@ const _storageKeys = {
  * @typedef {object} CachedServiceData
  * @prop {NullableFalseable<Services['actionRestrictions']>} actionRestrictions
  * @prop {NullableFalseable<Services['blockPageAliases']>} blockPageAliases
+ * @prop {NullableFalseable<Services['canonicalNamespaces']>} canonicalNamespaces
  * @prop {NullableFalseable<'1' | '0'>} enableMultiblocks
  * @prop {NullableFalseable<Services['languageAutonyms']>} languageAutonyms
  * @prop {NullableFalseable<Services['ltaNames']>} ltaNames
@@ -1662,6 +1665,16 @@ class AjaxBlockServices {
 			AjaxBlockServices.getBlockPageAliases();
 		}
 
+		// Cached canonical namespace names, only needed if wgFormattedNamespaces is in another language
+		const needsNamespaces = AjaxBlockServices.getConfig().getLanguage() !== mw.config.get('wgContentLanguage');
+		/** @type {CachedServiceData['canonicalNamespaces']} */
+		const cachedNamespaces = needsNamespaces && mw.storage.getObject(_storageKeys.canonicalNamespaces);
+		if (!needsNamespaces) {
+			AjaxBlockServices.setService('canonicalNamespaces', {});
+		} else if (isObject(cachedNamespaces) && isStringArray(Object.values(cachedNamespaces))) {
+			AjaxBlockServices.setService('canonicalNamespaces', cachedNamespaces);
+		}
+
 		// Cached multiblocks configuration
 		let mbEnabledKnown = false;
 		/** @type {CachedServiceData['enableMultiblocks']} */
@@ -1717,6 +1730,7 @@ class AjaxBlockServices {
 		const needsAutonyms = AjaxBlockConfig.isConfigPage();
 		if (
 			!AjaxBlockServices.hasService('blockPageAliases') ||
+			!AjaxBlockServices.hasService('canonicalNamespaces') ||
 			!AjaxBlockServices.hasService('permissionManager') ||
 			(!AjaxBlockServices.hasService('languageAutonyms') && needsAutonyms)
 		) {
@@ -1726,6 +1740,10 @@ class AjaxBlockServices {
 
 			if (!AjaxBlockServices.hasService('blockPageAliases')) {
 				siprop.push('specialpagealiases');
+			}
+
+			if (!AjaxBlockServices.hasService('canonicalNamespaces')) {
+				siprop.push('namespaces');
 			}
 
 			if (!AjaxBlockServices.hasService('permissionManager')) {
@@ -1750,7 +1768,7 @@ class AjaxBlockServices {
 					if (!res || !res.query) {
 						return failAsEmptyResult(res, jqXHR);
 					}
-					const { specialpagealiases, usergroups, userinfo, languageinfo } = res.query;
+					const { specialpagealiases, namespaces, usergroups, userinfo, languageinfo } = res.query;
 
 					// Block aliases
 					if (Array.isArray(specialpagealiases)) {
@@ -1770,6 +1788,16 @@ class AjaxBlockServices {
 							mw.storage.setObject(_storageKeys.blockPageAliases, map, daysInSeconds(3));
 							AjaxBlockServices.setService('blockPageAliases', map);
 						}
+					}
+
+					// Canonical namespace names
+					if (namespaces) {
+						const /** @type {Record<string, string>} */ nsMap = Object.create(null);
+						for (const { id, name, canonical } of Object.values(namespaces)) {
+							nsMap[id] = canonical !== undefined ? canonical : name;
+						}
+						mw.storage.setObject(_storageKeys.canonicalNamespaces, nsMap, daysInSeconds(7));
+						AjaxBlockServices.setService('canonicalNamespaces', nsMap);
 					}
 
 					// User groups and rights
@@ -1808,6 +1836,7 @@ class AjaxBlockServices {
 
 					if (
 						!AjaxBlockServices.hasService('blockPageAliases') ||
+						!AjaxBlockServices.hasService('canonicalNamespaces') ||
 						!AjaxBlockServices.hasService('permissionManager') ||
 						(!AjaxBlockServices.hasService('languageAutonyms') && needsAutonyms)
 					) {
@@ -1994,6 +2023,14 @@ class AjaxBlockServices {
 
 	static getBlockPageAliases() {
 		return AjaxBlockServices.getService('blockPageAliases');
+	}
+
+	/**
+	 * Gets the canonical (English) namespace names, keyed by namespace ID. This is empty if they
+	 * aren't needed. Use {@link Messages.getNamespaceName} to get a name to display.
+	 */
+	static getCanonicalNamespaces() {
+		return AjaxBlockServices.getService('canonicalNamespaces');
 	}
 
 	static getConfig() {
@@ -3178,6 +3215,22 @@ class Messages {
 			}
 		}
 		return items;
+	}
+
+	/**
+	 * Gets the display name of a namespace.
+	 *
+	 * `wgFormattedNamespaces` is in the content language. If AjaxBlock's interface language is
+	 * different, the canonical (English) name is used instead.
+	 *
+	 * @param {number} ns
+	 * @returns {string}
+	 */
+	static getNamespaceName(ns) {
+		if (ns === 0) {
+			return Messages.get('blanknamespace');
+		}
+		return AjaxBlockServices.getCanonicalNamespaces()[ns] || wgFormattedNamespaces[ns];
 	}
 
 	static supportsIndefReasonDropdown() {
@@ -4692,11 +4745,18 @@ class BlockField extends WatchUserField {
 			showMissing: false,
 			tagLimit: wgEnableMultiBlocks ? 50 : 10,
 		});
+		// Override the default labels, which may not be in AjaxBlock's interface language. All namespaces
+		// must be listed in ascending order, because the widget merges this with its own list by index.
+		const namespaceOptions = [...ParamApplier.VALID_NAMESPACE_IDS].map((ns) => ({
+			data: String(ns),
+			label: Messages.getNamespaceName(ns),
+		}));
 		/**
 		 * @type {mw.widgets.NamespacesMultiselectWidget}
 		 * @readonly
 		 */
 		this.partialBlockNamespaces = new mw.widgets.NamespacesMultiselectWidget({
+			options: namespaceOptions,
 			placeholder: Messages.get('block-namespaces-placeholder'),
 		});
 		/**
@@ -4704,6 +4764,7 @@ class BlockField extends WatchUserField {
 		 * @readonly
 		 */
 		this.partialBlockCreatePageNamespaces = new mw.widgets.NamespacesMultiselectWidget({
+			options: namespaceOptions,
 			// This message only exists in MW 1.47+; the field is hidden if unsupported
 			placeholder: supportedBlockParams.createpagenamespacerestrictions
 				? Messages.get('block-createpage-namespaces-placeholder')
@@ -7087,9 +7148,7 @@ class BlockLog {
 	 * @private
 	 */
 	static formatNamespaces(namespaces) {
-		return namespaces.map((ns) => {
-			return ns === 0 ? Messages.get('blanknamespace') : wgFormattedNamespaces[ns];
-		});
+		return namespaces.map((ns) => Messages.getNamespaceName(ns));
 	}
 
 	// ---- Copy end ----
