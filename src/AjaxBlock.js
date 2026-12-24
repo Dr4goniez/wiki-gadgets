@@ -5,7 +5,7 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.3.3
+ * @version 2.3.4
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
@@ -17,7 +17,7 @@
 (() => {
 // **********************************************************************
 
-const VERSION = '2.3.3';
+const VERSION = '2.3.4';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -393,8 +393,7 @@ class AjaxBlock {
 		 * @param {MouseEvent} e
 		 */
 		const onClick = (e) => {
-			if (e.ctrlKey && !e.shiftKey) {
-				// Navigate to the linked page (same as handleClick())
+			if (AjaxBlock.getClickAction(e) === 'navigate') {
 				return;
 			}
 			e.preventDefault();
@@ -416,6 +415,25 @@ class AjaxBlock {
 		return () => {
 			anchors.forEach((anchor) => anchor.removeEventListener('click', onClick));
 		};
+	}
+
+	/**
+	 * Determines what a click on a block link should do, based on the modifier keys.
+	 *
+	 * @param {MouseEvent} e
+	 * @returns {'dialog' | 'oneclick' | 'oneclick-immediate' | 'navigate'}
+	 * - `dialog`: Open the dialog
+	 * - `oneclick`: One click execution with warnings
+	 * - `oneclick-immediate`: One click execution with all warnings suppressed
+	 * - `navigate`: Navigate to the linked page
+	 * @private
+	 */
+	static getClickAction(e) {
+		const ctrlOrCmd = e.ctrlKey || e.metaKey; // metaKey: Cmd on macOS
+		if (e.shiftKey) {
+			return ctrlOrCmd ? 'oneclick-immediate' : 'oneclick';
+		}
+		return ctrlOrCmd ? 'navigate' : 'dialog';
 	}
 
 	/**
@@ -949,19 +967,9 @@ class AjaxBlock {
 			return;
 		}
 
-		let callback;
-		if (e.shiftKey && e.ctrlKey) {
-			// One click execution with all warnings suppressed
-			callback = () => this.executeOneClick(data, true);
-		} else if (e.shiftKey) {
-			// One click execution with warnings
-			callback = () => this.executeOneClick(data, false);
-		} else if (e.ctrlKey) {
-			// Navigate to the linked page
+		const action = AjaxBlock.getClickAction(e);
+		if (action === 'navigate') {
 			return;
-		} else {
-			// Open the dialog
-			callback = () => this.openDialogIfAllSettled(data);
 		}
 
 		e.preventDefault();
@@ -971,7 +979,11 @@ class AjaxBlock {
 			return;
 		}
 
-		callback();
+		if (action === 'dialog') {
+			this.openDialogIfAllSettled(data);
+		} else {
+			this.executeOneClick(data, action === 'oneclick-immediate');
+		}
 	}
 
 	/**
