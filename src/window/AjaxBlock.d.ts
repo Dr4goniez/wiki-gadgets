@@ -387,6 +387,8 @@ export interface AjaxBlockMessages {
 	'ajaxblock-config-title-presetreasons-deferredblock-pseudodisabled': string;
 	'ajaxblock-config-label-presetreasons-add': string;
 	'ajaxblock-config-label-presetreasons-delete': string;
+	'ajaxblock-config-label-presetreasons-moveup': string;
+	'ajaxblock-config-label-presetreasons-movedown': string;
 	'ajaxblock-config-confirm-presetreasons-empty': string;
 	'ajaxblock-config-notify-save-nochange': string;
 	'ajaxblock-config-notify-save-success': string;

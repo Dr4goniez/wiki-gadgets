@@ -5,7 +5,7 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.2.15
+ * @version 2.3.0
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
@@ -17,7 +17,7 @@
 (() => {
 // **********************************************************************
 
-const VERSION = '2.2.15';
+const VERSION = '2.3.0';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -758,6 +758,18 @@ class AjaxBlock {
 			.ajaxblock-config-content .ajaxblock-collapsiblefieldset-container {
 				padding: 8px 12px;
 				margin: 0 0 12px 0;
+			}
+			.ajaxblock-collapsiblefieldset-container--movable {
+				position: relative;
+			}
+			.ajaxblock-collapsiblefieldset-container--movable .mw-collapsible-toggle {
+				padding-inline-end: 5em;
+			}
+			.ajaxblock-config-movebuttons {
+				position: absolute;
+				top: 4px;
+				inset-inline-end: 8px;
+				z-index: 1;
 			}
 			.ajaxblock-collapsiblefieldset-container--redborder {
 				border-color: var(--border-color-error, #f54739);
@@ -3389,6 +3401,8 @@ Messages.i18n = {
 		'ajaxblock-config-title-presetreasons-deferredblock-pseudodisabled': 'You cannot perform deferred blocks on this project. If you have permission on another project, you can change this setting from this interface.',
 		'ajaxblock-config-label-presetreasons-add': 'Add preset',
 		'ajaxblock-config-label-presetreasons-delete': 'Delete preset',
+		'ajaxblock-config-label-presetreasons-moveup': 'Move up',
+		'ajaxblock-config-label-presetreasons-movedown': 'Move down',
 		'ajaxblock-config-confirm-presetreasons-empty': 'The following empty presets will be removed before saving the options. Do you want to continue?',
 		'ajaxblock-config-notify-save-nochange': 'No configuration changes detected.',
 		'ajaxblock-config-notify-save-success': 'Configuration saved successfully.',
@@ -3527,6 +3541,8 @@ Messages.i18n = {
 		'ajaxblock-config-title-presetreasons-deferredblock-pseudodisabled': 'あなたはこのプロジェクトで遅延ブロックを実行できません。別プロジェクトで権限を有している場合、このインターフェースから設定を変更できます。',
 		'ajaxblock-config-label-presetreasons-add': 'プリセットを追加',
 		'ajaxblock-config-label-presetreasons-delete': 'プリセットを削除',
+		'ajaxblock-config-label-presetreasons-moveup': '上へ移動',
+		'ajaxblock-config-label-presetreasons-movedown': '下へ移動',
 		'ajaxblock-config-confirm-presetreasons-empty': '以下の空のプリセットは、設定の保存前に除去されます。続行しますか？',
 		'ajaxblock-config-notify-save-nochange': '設定の変更が検出されませんでした。',
 		'ajaxblock-config-notify-save-success': '設定を保存しました。',
@@ -4434,6 +4450,18 @@ class WatchUserField {
 		return this;
 	}
 
+	/**
+	 * Registers a callback to run when the value of any input changes, whether by the user or by
+	 * a script. The callback may be called many times in a row when multiple inputs change at once.
+	 *
+	 * @param {() => void} callback
+	 * @returns {void}
+	 */
+	onInputChange(callback) {
+		this.cbWatchUser.on('change', callback);
+		this.watchlistExpiry.getMenu().on('select', callback);
+	}
+
 	getWatchUser() {
 		return this.cbWatchUser.isSelected();
 	}
@@ -4986,6 +5014,51 @@ class BlockField extends WatchUserField {
 			this.toggleReasonFields(value);
 			this.refreshHideUserAvailability(); // ipb_expiry_temp
 		});
+	}
+
+	/**
+	 * @inheritdoc
+	 * @override
+	 * @param {() => void} callback
+	 * @returns {void}
+	 */
+	onInputChange(callback) {
+		super.onInputChange(callback);
+
+		for (const dropdown of [
+			this.expiry,
+			this.reasonPrimary,
+			this.reasonPrimaryIndef,
+			this.reasonSecondary,
+			this.reasonSecondaryIndef,
+		]) {
+			if (dropdown) {
+				dropdown.getMenu().on('select', callback);
+			}
+		}
+
+		const /** @type {(?OO.EventEmitter)[]} */ inputs = [
+			this.expiryOther,
+			this.reasonCustom,
+			this.reasonSuffix,
+			this.cbPartialBlock,
+			this.partialBlockPages,
+			this.partialBlockNamespaces,
+			this.partialBlockCreatePageNamespaces,
+			...Object.values(this.partialBlockActions),
+			this.cbCreateAccount,
+			this.cbSendEmail,
+			this.cbUserTalk,
+			this.cbAutoblock,
+			this.cbHideUser,
+			this.cbHardblock,
+			this.cbDeferredBlock,
+		];
+		for (const input of inputs) {
+			if (input) {
+				input.on('change', callback);
+			}
+		}
 	}
 
 	/**
@@ -9981,9 +10054,53 @@ class AjaxBlockConfigBlockPresetOptions extends AjaxBlockConfigDomainOptions {
 			}
 			this.fields.splice(index, 1);
 			this.validatePresetNames();
+			this.updateMoveButtons();
 		});
+		field.onPresetMove((offset) => this.moveField(field, offset));
 		this.fields.push(field);
 		this.fieldContainer.$element.append(field.$container);
+		this.updateMoveButtons();
+	}
+
+	/**
+	 * Swaps a user-defined preset with the previous or next one. The order is saved as is, and also
+	 * applies to the preset selector in the dialog.
+	 *
+	 * @param {AjaxBlockConfigBlockPresetOptionsField} field
+	 * @param {-1 | 1} offset `-1` to move up, or `1` to move down.
+	 * @returns {void}
+	 * @private
+	 */
+	moveField(field, offset) {
+		const index = this.fields.indexOf(field);
+		const other = this.fields[index + offset];
+		if (index === -1 || !other || other.isDefaultPreset()) {
+			return;
+		}
+		this.fields[index] = other;
+		this.fields[index + offset] = field;
+
+		// Move the other field instead, so that the clicked button doesn't lose focus
+		if (offset === -1) {
+			field.$container.after(other.$container);
+		} else {
+			field.$container.before(other.$container);
+		}
+		this.updateMoveButtons();
+	}
+
+	/**
+	 * Updates the buttons to move user-defined presets in accordance with their current positions.
+	 * Default presets always come first, and can't be moved.
+	 *
+	 * @returns {void}
+	 * @private
+	 */
+	updateMoveButtons() {
+		const movable = this.fields.filter((field) => !field.isDefaultPreset());
+		movable.forEach((field, i) => {
+			field.setMovability(i > 0, i < movable.length - 1);
+		});
 	}
 
 	getFields() {
@@ -10112,13 +10229,8 @@ class AjaxBlockConfigBlockPresetOptions extends AjaxBlockConfigDomainOptions {
 	reset() {
 		// Iterate over a copy, since deleting a field removes it from the original array
 		for (const field of [...this.getFields()]) {
-			const name = field.getPresetName();
-			if (BlockPreset.isDefaultName(name)) {
-				ParamApplier.applyBlockParams(
-					BlockPreset.DEFAULT_PARAMS[name],
-					field,
-					{ hooks: { targetType: name } }
-				);
+			if (field.isDefaultPreset()) {
+				field.reset();
 			} else {
 				field.delete();
 			}
@@ -10258,9 +10370,44 @@ class AjaxBlockConfigBlockPresetOptionsField extends BlockField {
 		 * @private
 		 */
 		this.onPresetDeleteCallbacks = [];
+		/**
+		 * @type {OO.ui.ButtonWidget}
+		 * @readonly
+		 * @private
+		 */
+		this.resetButton = new OO.ui.ButtonWidget({
+			label: Messages.get('ajaxblock-config-label-reset'),
+			flags: ['destructive'],
+			disabled: true,
+		});
+		/**
+		 * @type {OO.ui.ButtonWidget}
+		 * @readonly
+		 * @private
+		 */
+		this.moveUpButton = new OO.ui.ButtonWidget({
+			framed: false,
+			icon: 'arrowUp',
+			label: Messages.get('ajaxblock-config-label-presetreasons-moveup'),
+			invisibleLabel: true,
+			title: Messages.get('ajaxblock-config-label-presetreasons-moveup'),
+		});
+		/**
+		 * @type {OO.ui.ButtonWidget}
+		 * @readonly
+		 * @private
+		 */
+		this.moveDownButton = new OO.ui.ButtonWidget({
+			framed: false,
+			icon: 'arrowDown',
+			label: Messages.get('ajaxblock-config-label-presetreasons-movedown'),
+			invisibleLabel: true,
+			title: Messages.get('ajaxblock-config-label-presetreasons-movedown'),
+		});
 
+		// Default presets can't be deleted, but can be reset instead
 		this.optionsFieldset.addItems([
-			new OO.ui.FieldLayout(this.deleteButton, {
+			new OO.ui.FieldLayout(this.isDefault ? this.resetButton : this.deleteButton, {
 				$element: $('<div>').css({ 'margin-top': '0.8em' }),
 			}),
 		]);
@@ -10341,7 +10488,20 @@ class AjaxBlockConfigBlockPresetOptionsField extends BlockField {
 		this.deleteButton.on('click', () => this.delete());
 
 		if (this.isDefaultPreset()) {
-			this.deleteButton.toggle(false);
+			this.resetButton.on('click', () => this.reset());
+			// Wait for all changes made at once, since each of them triggers the event
+			this.onInputChange(OO.ui.debounce(() => this.updateResetButton()));
+			this.updateResetButton();
+		} else {
+			// Place the buttons outside the header, since clicking it toggles the fieldset
+			this.$container
+				.addClass('ajaxblock-collapsiblefieldset-container--movable')
+				.append(
+					$('<div>').addClass('ajaxblock-config-movebuttons').append(
+						this.moveUpButton.$element,
+						this.moveDownButton.$element
+					)
+				);
 		}
 
 		this.onPresetDelete(() => {
@@ -10421,6 +10581,35 @@ class AjaxBlockConfigBlockPresetOptionsField extends BlockField {
 	}
 
 	/**
+	 * Resets the inputs of a default preset to the default values without saving them.
+	 *
+	 * @returns {void}
+	 */
+	reset() {
+		const name = this.getPresetName();
+		if (!BlockPreset.isDefaultName(name)) {
+			throw new Error('Only default presets can be reset');
+		}
+		ParamApplier.applyBlockParams(
+			BlockPreset.DEFAULT_PARAMS[name],
+			this,
+			{ hooks: { targetType: name } }
+		);
+	}
+
+	/**
+	 * Enables the Reset button only if any of the current values differs from the default.
+	 *
+	 * @returns {void}
+	 * @private
+	 */
+	updateResetButton() {
+		const { name, params } = this.build();
+		const differ = !$.isEmptyObject(BlockPreset.compactParams(name, params));
+		this.resetButton.setDisabled(!differ);
+	}
+
+	/**
 	 * Triggers preset deletion callbacks.
 	 *
 	 * @returns {void}
@@ -10436,6 +10625,30 @@ class AjaxBlockConfigBlockPresetOptionsField extends BlockField {
 	onPresetDelete(callback) {
 		this.onPresetDeleteCallbacks.push(callback);
 		return this;
+	}
+
+	/**
+	 * Registers a callback to run when the button to move the preset up or down is clicked.
+	 *
+	 * @param {(offset: -1 | 1) => void} callback
+	 * @returns {this}
+	 */
+	onPresetMove(callback) {
+		this.moveUpButton.on('click', () => callback(-1));
+		this.moveDownButton.on('click', () => callback(1));
+		return this;
+	}
+
+	/**
+	 * Enables or disables the buttons to move the preset.
+	 *
+	 * @param {boolean} up Whether the preset can be moved up.
+	 * @param {boolean} down Whether the preset can be moved down.
+	 * @returns {void}
+	 */
+	setMovability(up, down) {
+		this.moveUpButton.setDisabled(!up);
+		this.moveDownButton.setDisabled(!down);
 	}
 
 	/**
