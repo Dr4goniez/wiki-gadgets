@@ -2,7 +2,7 @@
  * MarkBLocked-core
  *
  * @author [[User:Dragoniez]]
- * @version 3.5.0
+ * @version 3.5.1
  *
  * @see https://ja.wikipedia.org/wiki/MediaWiki:Gadget-MarkBLocked-core.css – Style sheet
  * @see https://ja.wikipedia.org/wiki/MediaWiki:Gadget-MarkBLocked.js – Loader module
@@ -26,7 +26,7 @@
 // const MarkBLocked = (() => {
 module.exports = (() => {
 
-const VERSION = '3.5.0';
+const VERSION = '3.5.1';
 
 const wgNamespaceNumber = mw.config.get('wgNamespaceNumber');
 const wgCanonicalSpecialPageName = mw.config.get('wgCanonicalSpecialPageName') || '';
@@ -1782,7 +1782,7 @@ class I18n {
 			}
 		}
 
-		if (!missingMsg.length && $.isEmptyObject(formattedNamespaces)) {
+		if (!missingMsg.length && !$.isEmptyObject(formattedNamespaces)) {
 			return $.Deferred().resolve().promise();
 		}
 

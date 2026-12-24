@@ -239,9 +239,9 @@ interface ApiResponseParaminfoModulesParameters extends
 
 interface ApiResponseQuery {
 	allmessages?: ApiResponseQueryMetaAllmessages[];
-	namespaces?: Record<string, ApiResponseQueryMetaNamespaces>;
-	userinfo?: ApiResponseQueryUserinfo;
-	specialpagealiases?: ApiResponseQuerySpecialpagealiases[];
+	namespaces?: Record<string, ApiResponseQueryMetaSiteinfoNamespaces>;
+	userinfo?: ApiResponseQueryMetaUserinfo;
+	specialpagealiases?: ApiResponseQueryMetaSiteinfoSpecialpagealiases[];
 	blocks?: ApiResponseQueryListBlocks[];
 	globalblocks?: ApiResponseQueryListGlobalblocks[];
 	globalusers?: ApiResponseQueryListGlobalusers[];
@@ -255,7 +255,7 @@ interface ApiResponseQueryMetaAllmessages {
 	content?: string; // Missing if "missing" is true
 }
 
-interface ApiResponseQueryMetaNamespaces {
+export interface ApiResponseQueryMetaSiteinfoNamespaces {
 	id: number;
 	case: 'first-letter' | 'case-sensitive';
 	name: string;
@@ -267,13 +267,13 @@ interface ApiResponseQueryMetaNamespaces {
 	defaultcontentmodel?: string;
 }
 
-interface ApiResponseQueryUserinfo {
+interface ApiResponseQueryMetaUserinfo {
 	id: number;
 	name: string;
 	rights?: string[];
 }
 
-interface ApiResponseQuerySpecialpagealiases {
+interface ApiResponseQueryMetaSiteinfoSpecialpagealiases {
 	realname: string;
 	aliases: string[];
 }
