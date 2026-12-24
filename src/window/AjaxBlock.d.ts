@@ -682,6 +682,11 @@ export interface BlockParamApplierHandler {
 }
 
 /**
+ * Block options whose availability depends on the target type.
+ */
+export type TargetDependentOption = 'hardblock' | 'autoblock' | 'hidden' | 'deferred';
+
+/**
  * Optional hooks for `ParamApplier.applyBlockParams`.
  *
  * These callbacks allow callers to integrate UI behavior (e.g. dialog state,
@@ -711,11 +716,6 @@ export interface BlockParamApplierHookOptions {
 	 * Typically used to clear pending UI state and optionally surface errors.
 	 */
 	onAfterPromise?: () => void;
-	/**
-	 * If provided, translate target-dependent boolean values (e.g., coerce the
-	 * "hardblock" parameter to `false` for non-IP targets).
-	 */
-	targetType?: NonNullable<BlockTargetType>;
 }
 
 /**

@@ -5,7 +5,7 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.3.1
+ * @version 2.3.2
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
@@ -17,7 +17,7 @@
 (() => {
 // **********************************************************************
 
-const VERSION = '2.3.1';
+const VERSION = '2.3.2';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -4000,7 +4000,6 @@ function AjaxBlockDialogFactory() {
 					return acc;
 				}
 				acc[targetType] = ParamApplier.applyBlockParams(preset.getParams(), blockUser, {
-					hooks: { targetType },
 					context: { preset: targetType, scriptName: true },
 					notification: { autoHideSeconds: undefined, autoHide: false },
 				});
@@ -5157,6 +5156,19 @@ class BlockField extends WatchUserField {
 	}
 
 	/**
+	 * Whether an option can be used for the targets that this field handles.
+	 *
+	 * Always `true` in this class, because the target type isn't fixed on the config page.
+	 * {@link BlockUser} overrides this method.
+	 *
+	 * @param {TargetDependentOption} _option
+	 * @returns {boolean}
+	 */
+	supportsOption(_option) {
+		return true;
+	}
+
+	/**
 	 * Sets the value of the {@link cbDeferredBlock} checkbox.
 	 *
 	 * @param {boolean} deferred
@@ -5784,8 +5796,8 @@ class BlockUser extends BlockField {
 		this.retainedDeferred = false;
 		/**
 		 * Whether the last applied parameters requested a deferred block, but the option was
-		 * dropped because deferred blocks are unavailable to the user on this wiki.
-		 * See {@link setDeferred}.
+		 * dropped because deferred blocks are unavailable to the user on this wiki or
+		 * can't be placed on IPs. See {@link supportsOption} and {@link setDeferred}.
 		 *
 		 * @type {boolean}
 		 * @private
@@ -5843,7 +5855,7 @@ class BlockUser extends BlockField {
 			this.presetSelector.setLabel(Messages.get('ajaxblock-dialog-block-placeholder-preset'));
 			const preset = /** @type {BlockPreset} */ (option.getData());
 			ParamApplier.applyBlockParams(preset.getParams(), this, {
-				hooks: this.getParamApplierOptions(this.targetType),
+				hooks: this.getParamApplierOptions(),
 			}).then(() => {
 				mw.notify(Messages.get('ajaxblock-notify-block-placeholder-preset', [preset.getName()]));
 			});
@@ -5889,6 +5901,25 @@ class BlockUser extends BlockField {
 	}
 
 	/**
+	 * Whether an option can be used for the targets that this field handles, and by the user.
+	 *
+	 * @inheritdoc
+	 * @override
+	 * @param {TargetDependentOption} option
+	 */
+	supportsOption(option) {
+		const isAnon = this.targetType === 'ip';
+		const permManager = AjaxBlockServices.getPermissionManager();
+		switch (option) {
+			case 'hardblock': return isAnon;
+			case 'autoblock': return !isAnon;
+			case 'hidden': return !isAnon && permManager.canHideUser();
+			case 'deferred': return !isAnon && permManager.canDeferBlocks();
+			default: throw new Error('Invalid option: ' + option);
+		}
+	}
+
+	/**
 	 * Refreshes the enabled state of the {@link cbDeferredBlock} checkbox.
 	 *
 	 * If an existing non-deferred block is to be updated, the checkbox is unchecked and disabled,
@@ -5901,7 +5932,7 @@ class BlockUser extends BlockField {
 	 * @returns {void}
 	 */
 	refreshDeferredBlockAvailability() {
-		if (!AjaxBlockServices.getPermissionManager().canDeferBlocks()) {
+		if (!this.supportsOption('deferred')) {
 			return;
 		}
 		const block = this.getTargetBlock();
@@ -5922,7 +5953,7 @@ class BlockUser extends BlockField {
 	 * @param {boolean} deferred
 	 */
 	setDeferred(deferred) {
-		const canDefer = AjaxBlockServices.getPermissionManager().canDeferBlocks();
+		const canDefer = this.supportsOption('deferred');
 		this.deferralDropped = deferred && !canDefer;
 		deferred = deferred && canDefer;
 
@@ -5949,29 +5980,17 @@ class BlockUser extends BlockField {
 
 		// Adjust the visibility of field items
 		target.requireType();
-		const permManager = AjaxBlockServices.getPermissionManager();
-		if (target.isAnon()) {
-			this.cbAutoblockContainer.toggle(false);
-			this.cbAutoblock.setSelected(false);
-			this.cbHardblockContainer.toggle(true);
-			this.cbHideUserContainer.toggle(false);
-			this.cbHideUser.setSelected(false);
-		} else {
-			this.cbAutoblockContainer.toggle(true);
-			this.cbHardblockContainer.toggle(false);
-			this.cbHardblock.setSelected(false);
-			if (permManager.canHideUser()) {
-				this.cbHideUserContainer.toggle(true);
-			} else {
-				this.cbHideUserContainer.toggle(false);
-				this.cbHideUser.setSelected(false);
+		for (const { option, checkbox, container } of [
+			{ option: /** @type {const} */ ('autoblock'), checkbox: this.cbAutoblock, container: this.cbAutoblockContainer },
+			{ option: /** @type {const} */ ('hardblock'), checkbox: this.cbHardblock, container: this.cbHardblockContainer },
+			{ option: /** @type {const} */ ('hidden'), checkbox: this.cbHideUser, container: this.cbHideUserContainer },
+			{ option: /** @type {const} */ ('deferred'), checkbox: this.cbDeferredBlock, container: this.cbDeferredBlockContainer },
+		]) {
+			const supported = this.supportsOption(option);
+			container.toggle(supported);
+			if (!supported) {
+				checkbox.setSelected(false);
 			}
-		}
-		if (permManager.canDeferBlocks()) {
-			this.cbDeferredBlockContainer.toggle(true);
-		} else {
-			this.cbDeferredBlockContainer.toggle(false);
-			this.cbDeferredBlock.setSelected(false);
 		}
 		this.cbAddBlockContainer.toggle(this.targetField.canAddBlock());
 		this.cbAddBlock.setSelected(false);
@@ -6071,9 +6090,10 @@ class BlockUser extends BlockField {
 		}
 
 		data.target.requireType();
-		if (data.target.isAnon()) {
+		if (this.supportsOption('hardblock')) {
 			params.anononly = !this.cbHardblock.isSelected();
-		} else {
+		}
+		if (this.supportsOption('autoblock')) {
 			params.autoblock = this.cbAutoblock.isSelected();
 		}
 
@@ -6123,8 +6143,7 @@ class BlockUser extends BlockField {
 			warnings.push('ajaxblock-confirm-block-hardblock');
 		}
 
-		const permManager = AjaxBlockServices.getPermissionManager();
-		if (permManager.canHideUser() && data.target.isRegistered()) {
+		if (this.supportsOption('hidden')) {
 			params.hidename = this.cbHideUser.isSelected();
 		}
 		if (params.hidename) {
@@ -6150,7 +6169,9 @@ class BlockUser extends BlockField {
 			}
 		}
 
-		if (permManager.canDeferBlocks()) {
+		// Don't use `supportsOption` here. `false` must also be set for IPs, so that undeferring
+		// an existing deferred block isn't regarded as submitting the same settings.
+		if (AjaxBlockServices.getPermissionManager().canDeferBlocks()) {
 			params.deferred = this.cbDeferredBlock.isSelected();
 		}
 
@@ -6193,10 +6214,9 @@ class BlockUser extends BlockField {
 	}
 
 	/**
-	 * @param {NonNullable<BlockTargetType>} [targetType]
 	 * @returns {BlockParamApplierHookOptions}
 	 */
-	getParamApplierOptions(targetType) {
+	getParamApplierOptions() {
 		return {
 			onAfterApply: () => {
 				// Deselect "add block" since the existing settings will be reused
@@ -6212,7 +6232,6 @@ class BlockUser extends BlockField {
 				this.dialog.popPending();
 				this.dialog.overlay.toggle(false);
 			},
-			targetType,
 		};
 	}
 }
@@ -7206,7 +7225,7 @@ class ParamApplier {
 			}
 			if (field instanceof BlockUser && 'expiry' in params) {
 				ParamApplier.applyBlockParams(params, field, {
-					hooks: field.getParamApplierOptions(field.getTargetType()),
+					hooks: field.getParamApplierOptions(),
 				});
 			} else if (field instanceof UnblockUser && !('expiry' in params)) {
 				ParamApplier.applyUnblockParams(params, field);
@@ -7245,7 +7264,7 @@ class ParamApplier {
 			e.preventDefault();
 			e.stopPropagation();
 			ParamApplier.applyBlockParams(params, blockUser, {
-				hooks: blockUser.getParamApplierOptions(blockUser.getTargetType()),
+				hooks: blockUser.getParamApplierOptions(),
 			});
 		});
 
@@ -7330,7 +7349,7 @@ class ParamApplier {
 			autoblock: target.isRegistered() && toPHPBool(params.get('wpAutoBlock')),
 			noemail: toPHPBool(params.get('wpDisableEmail')),
 			hidden: target.isRegistered() && AjaxBlockServices.getPermissionManager().canHideUser() && toPHPBool(params.get('wpHideUser')),
-			deferred: toPHPBool(params.get('wpDeferred')), // Permissions are checked in BlockUser.setDeferred()
+			deferred: toPHPBool(params.get('wpDeferred')), // Availability is checked in BlockUser.setDeferred()
 			nousertalk: toPHPBool(params.get('wpDisableUTEdit')),
 			partial: isPartial,
 			pagerestrictions: getRestrictionArray('wpPageRestrictions'),
@@ -7405,11 +7424,19 @@ class ParamApplier {
 	 * This is asynchronous if there are page restrictions, since the existence of the pages is
 	 * checked via the API.
 	 *
+	 * The parameters may include options that can't be used for the target. They are cleaned up
+	 * by the field, not by the caller:
+	 * - {@link BlockUser}: Dropped when applied, via {@link BlockUser.supportsOption}
+	 *   (`deferred` via {@link BlockUser.setDeferred}, which also records that it was dropped).
+	 * - {@link AjaxBlockConfigBlockPresetOptionsField}: Applied as is, and then deselected by
+	 *   {@link AjaxBlockConfigBlockPresetOptionsField.updateFieldAccessibility} based on the
+	 *   selected targets.
+	 *
 	 * @param {DeepReadonly<ParamApplierBlockParams>} params The parameters to apply.
 	 * @param {BlockField} blockField The field to apply the parameters to.
 	 * @param {object} [options]
 	 * @param {BlockParamApplierHookOptions} [options.hooks]
-	 * Callbacks for UI updates, and the target type to adjust the parameters for.
+	 * Callbacks for UI updates.
 	 * @param {BlockParamApplierContextOptions} [options.context]
 	 * The source of the parameters, to be shown in the notification of invalid restrictions.
 	 * @param {mw.notification.NotificationOptions} [options.notification]
@@ -7425,7 +7452,6 @@ class ParamApplier {
 			onAfterApply = noop,
 			onBeforePromise = noop,
 			onAfterPromise = noop,
-			targetType,
 		} = hooks;
 		const /** @type {BlockParamApplierInvalidRestrictionMap} */ invalidRestrictions = Object.create(null);
 
@@ -7440,24 +7466,23 @@ class ParamApplier {
 				setter: blockField.setReason.bind(blockField),
 			},
 			hardblock: {
-				getter: (v) => ParamApplier.translateBoolForTarget(v, 'hardblock', targetType),
-				setter: blockField.cbHardblock.setSelected.bind(blockField.cbHardblock),
+				setter: (v) => blockField.cbHardblock.setSelected(v && blockField.supportsOption('hardblock')),
 			},
 			nocreate: {
 				setter: blockField.cbCreateAccount.setSelected.bind(blockField.cbCreateAccount),
 			},
 			autoblock: {
-				getter: (v) => ParamApplier.translateBoolForTarget(v, 'autoblock', targetType),
-				setter: blockField.cbAutoblock.setSelected.bind(blockField.cbAutoblock),
+				setter: (v) => blockField.cbAutoblock.setSelected(v && blockField.supportsOption('autoblock')),
 			},
 			noemail: {
 				setter: blockField.cbSendEmail.setSelected.bind(blockField.cbSendEmail),
 			},
 			hidden: {
-				getter: (v) => ParamApplier.translateBoolForTarget(v, 'hidden', targetType),
-				setter: blockField.cbHideUser.setSelected.bind(blockField.cbHideUser),
+				// If selected for an unsupported target, the hidden checkbox would lock the expiry and partial block fields
+				setter: (v) => blockField.cbHideUser.setSelected(v && blockField.supportsOption('hidden')),
 			},
 			deferred: {
+				// Unsupported targets are handled in BlockUser.setDeferred()
 				setter: blockField.setDeferred.bind(blockField),
 			},
 			nousertalk: {
@@ -7642,31 +7667,6 @@ class ParamApplier {
 			ParamApplier.notifyInvalidRestrictions(invalidRestrictions, context, notification);
 		}
 		return $.Deferred().resolve().promise();
-	}
-
-	/**
-	 * Converts the value of an option to `false` if it can't be used for the given target type.
-	 * `hidden` also requires the user to have the permission to hide users.
-	 *
-	 * If the target type isn't specified, the value is returned as is.
-	 *
-	 * @param {boolean} value
-	 * @param {'hardblock' | 'autoblock' | 'hidden'} paramKey
-	 * @param {NonNullable<BlockTargetType>} [targetType]
-	 * @returns {boolean}
-	 * @private
-	 */
-	static translateBoolForTarget(value, paramKey, targetType) {
-		if (!targetType) {
-			return value;
-		}
-		const isAnon = targetType === 'ip';
-		switch (paramKey) {
-			case 'hardblock': return isAnon && value;
-			case 'autoblock': return !isAnon && value;
-			case 'hidden': return !isAnon && AjaxBlockServices.getPermissionManager().canHideUser() && value;
-			default: throw new Error('Invalid param key: ' + paramKey);
-		}
 	}
 
 	/**
@@ -10542,6 +10542,7 @@ class AjaxBlockConfigBlockPresetOptionsField extends BlockField {
 			const targets = items.map((item) => /** @type {NonNullable<BlockTargetType>} */ (item.getData()));
 			this.updateFieldAccessibility(targets);
 		});
+		// Also deselects the options in the applied parameters that the targets don't support
 		this.updateFieldAccessibility(this.getTargets());
 
 		this.deleteButton.on('click', () => this.delete());
@@ -10584,6 +10585,11 @@ class AjaxBlockConfigBlockPresetOptionsField extends BlockField {
 		this.cbHardblock.setDisabled(!targetSet.has('ip'));
 		if (this.cbHardblock.isDisabled()) {
 			this.cbHardblock.setSelected(false);
+		}
+
+		this.cbDeferredBlock.setDisabled(this.conditionalFields.deferredBlock === 'disabled' || !includesRegistered);
+		if (this.cbDeferredBlock.isDisabled()) {
+			this.cbDeferredBlock.setSelected(false);
 		}
 
 		this.setHideUserLocked(this.conditionalFields.hideUser === 'disabled' || !includesRegistered)
@@ -10649,11 +10655,8 @@ class AjaxBlockConfigBlockPresetOptionsField extends BlockField {
 		if (!BlockPreset.isDefaultName(name)) {
 			throw new Error('Only default presets can be reset');
 		}
-		ParamApplier.applyBlockParams(
-			BlockPreset.DEFAULT_PARAMS[name],
-			this,
-			{ hooks: { targetType: name } }
-		);
+		// No cleanup is needed, since the default parameters only include options that the target supports
+		ParamApplier.applyBlockParams(BlockPreset.DEFAULT_PARAMS[name], this);
 	}
 
 	/**
@@ -11863,6 +11866,7 @@ AjaxBlockLogo.SVG =
  * @typedef {import('./window/AjaxBlock').ParamApplierUnblockParams} ParamApplierUnblockParams
  * @typedef {import('./window/AjaxBlock').BlockParamApplierHandler} BlockParamApplierHandler
  * @typedef {import('./window/AjaxBlock').BlockParamApplierHookOptions} BlockParamApplierHookOptions
+ * @typedef {import('./window/AjaxBlock').TargetDependentOption} TargetDependentOption
  * @typedef {import('./window/AjaxBlock').BlockParamApplierContextOptions} BlockParamApplierContextOptions
  * @typedef {import('./window/AjaxBlock').BlockParamApplierInvalidRestrictionMap} BlockParamApplierInvalidRestrictionMap
  * @typedef {import('./window/AjaxBlock').BlockPresetJson} BlockPresetJson
