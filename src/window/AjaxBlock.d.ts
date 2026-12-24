@@ -1,4 +1,4 @@
-import { XOR } from 'ts-essentials';
+import { XOR, DeepReadonly } from 'ts-essentials';
 import { ApiResponseQueryListLogevents } from './InvestigateHelper';
 
 declare global {
@@ -139,9 +139,9 @@ export interface ApiResponseQueryListBlocks {
 export interface ApiResponseQueryListBlocksRestrictions {
 	pages?: ApiResponseQueryListBlocksPages[];
 	namespaces?: number[];
-	actions?: string[];
 	/** Since MW 1.47 */
 	createpagenamespaces?: number[];
+	actions?: string[];
 }
 
 interface ApiResponseQueryListBlocksPages {
@@ -270,7 +270,7 @@ export type StringMethodKeys<T> = {
 }[keyof T];
 
 /**
- * List of messsages added by AjaxBlock.
+ * List of messages added by AjaxBlock.
  */
 export interface AjaxBlockMessages {
 	'ajaxblock-link-title-unprocessable': string;
@@ -412,7 +412,7 @@ export interface AjaxBlockMessages {
 }
 
 /**
- * List of built-in messsages reused by AjaxBlock.
+ * List of built-in messages reused by AjaxBlock.
  */
 export interface MediaWikiMessages {
 	'colon-separator': string;
@@ -512,7 +512,7 @@ export interface MediaWikiMessages {
 }
 
 /**
- * List of all messsages used by AjaxBlock, including built-in and script-specific messages.
+ * List of all messages used by AjaxBlock, including built-in and script-specific messages.
  */
 export interface LoadedMessages extends AjaxBlockMessages, MediaWikiMessages {}
 
@@ -547,19 +547,19 @@ export interface AjaxBlockRegex {
 	unblock: RegExp;
 }
 
-export interface PartialBlockParams {
+export type PartialBlockParams = {
 	partial: boolean;
 	pagerestrictions?: string[];
 	namespacerestrictions?: string[];
 	/** Since MW 1.47 */
 	createpagenamespacerestrictions?: string[];
 	actionrestrictions?: string[];
-}
+};
 
-export interface WatchUserParams {
+export type WatchUserParams = {
 	watchuser?: true;
 	watchlistexpiry?: string;
-}
+};
 
 type UserParams = XOR<
 	{ id: number },
@@ -611,10 +611,21 @@ export type WarningContext =
 
 export type BlockLogGenerator = () => JQuery.Promise<OO.ui.RadioOptionWidget[] | JQuery<HTMLElement> | null>;
 
-export type TargetHandler =
-	| { type: 'message'; message: () => string }
-	| { type: 'log'; log: BlockLogGenerator }
-	| { type: 'none' };
+/**
+ * What the dialog needs to do after its target is set. Empty if there is nothing to do.
+ *
+ * `message` and `log` are mutually exclusive: at most one of them is set.
+ */
+export interface TargetHandler {
+	/**
+	 * The error message to show if the target cannot be processed. The dialog must not be opened.
+	 */
+	message?: string;
+	/**
+	 * Generates the active blocks of the target to show in the dialog.
+	 */
+	log?: BlockLogGenerator;
+}
 
 interface ParamApplierWatchParams {
 	watchuser: boolean | null;
@@ -740,10 +751,10 @@ export type BlockParamApplierInvalidRestrictionMap = Partial<Record<'pages' | 'n
 export interface BlockPresetJson {
 	name: string;
 	targets: NonNullable<BlockTargetType>[];
-	params: ParamApplierBlockParams;
+	params: DeepReadonly<ParamApplierBlockParams>;
 }
 
-export type PartialBlockPresetJson = Omit<BlockPresetJson, 'params'> & { params: Partial<ParamApplierBlockParams> };
+export type PartialBlockPresetJson = Omit<BlockPresetJson, 'params'> & { params: DeepReadonly<Partial<ParamApplierBlockParams>> };
 
 export type AjaxBlockLanguages = 'en' | 'ja';
 
@@ -850,7 +861,7 @@ export interface AjaxBlockConfigSchema {
 }
 
 export type OptionKeysFromSchema = {
-	[Domain in keyof AjaxBlockConfigSchema]: {
-		[Key in keyof AjaxBlockConfigSchema[Domain]]-?: string;
+	readonly [Domain in keyof AjaxBlockConfigSchema]: {
+		readonly [Key in keyof AjaxBlockConfigSchema[Domain]]-?: string;
 	};
 };

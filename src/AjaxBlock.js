@@ -5,7 +5,7 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.2.13
+ * @version 2.2.14
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
@@ -17,7 +17,7 @@
 (() => {
 // **********************************************************************
 
-const VERSION = '2.2.13';
+const VERSION = '2.2.14';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -67,7 +67,7 @@ const EXPIRY_INFINITE = 'infinity';
 class AjaxBlock {
 
 	static async init() {
-		BlockLinkUtil.getSpinner(); // Preload the image
+		BlockLinkUtils.getSpinner(); // Preload the image
 
 		// Load modules needed to initialize AjaxBlockServices
 		await mw.loader.using(['mediawiki.api', 'mediawiki.storage', 'mediawiki.util', 'mediawiki.user']);
@@ -76,24 +76,25 @@ class AjaxBlock {
 		AjaxBlockServices.setService('config', config);
 		Messages.loadInternalMessages();
 		const configPageLoaded = AjaxBlockConfig.isConfigPage() && AjaxBlockConfig.preparePage();
-		AjaxBlockServices.setService('api', new mw.Api(this.createApiOptions()));
+		AjaxBlockServices.setService('api', new mw.Api(AjaxBlock.createApiOptions()));
 		await AjaxBlockConfig.migrateLegacy();
 
 		try {
 			await toNativePromise(AjaxBlockServices.initialize());
 		} catch (e) {
-			// Indicate initialization failure using the logo
-			console.error(toErrorTuple(e)[1]);
-			await new AjaxBlockLogo().insert().setError().remove(800);
-			return;
+			return AjaxBlock.failInit(toErrorTuple(e)[1], configPageLoaded);
 		}
 		if (!AjaxBlockServices.getPermissionManager().canBlock() && !configPageLoaded) {
 			return;
 		}
 
 		// Prepare all dependent modules, messages, and the DOM
-		await $.when(this.loadDependencies(), $.ready);
-		this.addStyleTag();
+		try {
+			await $.when(AjaxBlock.loadDependencies(), $.ready);
+		} catch (e) {
+			return AjaxBlock.failInit(e, configPageLoaded);
+		}
+		AjaxBlock.addStyleTag();
 
 		// Build the config interface if the user is on the config page
 		if (configPageLoaded) {
@@ -133,15 +134,15 @@ class AjaxBlock {
 			}
 
 			// Parse block/unblock links, and guard them until they get ready
-			const collected = this.collectBlockLinks(content);
-			const release = this.guardPendingLinks(collected.links);
+			const collected = AjaxBlock.collectBlockLinks(content);
+			const release = AjaxBlock.guardPendingLinks(collected.links);
 
 			const update = async () => {
 				if (content && !content.isConnected) {
 					// The content has been replaced while waiting for preceding tasks
 					return;
 				}
-				ajaxBlock = await this.updateLinks(collected, ajaxBlock);
+				ajaxBlock = await AjaxBlock.updateLinks(collected, ajaxBlock);
 			};
 			lastUpdate = lastUpdate
 				.then(() => ajaxBlock ? ajaxBlock.enqueue(update) : update())
@@ -150,6 +151,22 @@ class AjaxBlock {
 				})
 				.then(release);
 		});
+	}
+
+	/**
+	 * Indicates an initialization failure using the logo, and also on the config page if it's open.
+	 *
+	 * @param {unknown} error
+	 * @param {false | ReturnType<typeof AjaxBlockConfig.preparePage>} configPageLoaded
+	 * @returns {Promise<void>}
+	 * @private
+	 */
+	static async failInit(error, configPageLoaded) {
+		console.error(error);
+		if (configPageLoaded) {
+			configPageLoaded.then(AjaxBlockConfig.fail);
+		}
+		await new AjaxBlockLogo().insert().setError().remove(800);
 	}
 
 	/**
@@ -203,7 +220,7 @@ class AjaxBlock {
 			return ajaxBlock;
 		}
 
-		const linkMap = this.injectBlockInfo(links, blockLookup);
+		const linkMap = AjaxBlock.injectBlockInfo(links, blockLookup);
 		if (linkMap.size) {
 			if (!ajaxBlock) {
 				ajaxBlock = new AjaxBlock(linkMap, blockLookup);
@@ -243,7 +260,7 @@ class AjaxBlock {
 	 */
 	static collectBlockLinks(content) {
 		const wgScript = mw.config.get('wgScript');
-		this.regex = this.regex || (() => {
+		AjaxBlock.regex = AjaxBlock.regex || (() => {
 			/**
 			 * @param {readonly string[]} arr
 			 * @returns {string}
@@ -282,7 +299,7 @@ class AjaxBlock {
 			}
 
 			// Get prefixed title from the href
-			const mArticle = this.regex.article.exec(href);
+			const mArticle = AjaxBlock.regex.article.exec(href);
 			let rawTitle = '';
 			let needsDecode = true;
 			if (mArticle) {
@@ -309,15 +326,15 @@ class AjaxBlock {
 			prefixedTitle = prefixedTitle.replace(/ /g, '_');
 
 			// Check whether this is a link to Special:Block or Special:Unblock
-			const mSpecial = this.regex.special.exec(prefixedTitle);
+			const mSpecial = AjaxBlock.regex.special.exec(prefixedTitle);
 			if (!mSpecial) {
 				continue;
 			}
 			const rootPageName = mSpecial[1];
 			let /** @type {BlockPageNames} */ specialPageName;
-			if (this.regex.block.test(rootPageName)) {
+			if (AjaxBlock.regex.block.test(rootPageName)) {
 				specialPageName = 'Block';
-			} else if (this.regex.unblock.test(rootPageName)) {
+			} else if (AjaxBlock.regex.unblock.test(rootPageName)) {
 				specialPageName = 'Unblock';
 			} else {
 				continue;
@@ -336,7 +353,7 @@ class AjaxBlock {
 			const subpage = mSpecial[2] || null;
 			const [id, username] = BlockTarget.validate(subpage, query);
 			if (!id && !username) {
-				this.markLinkAsUnprocessable(a);
+				AjaxBlock.markLinkAsUnprocessable(a);
 				continue;
 			} else if (username) {
 				users.add(username);
@@ -347,7 +364,7 @@ class AjaxBlock {
 			// Register the valid link
 			const target = new BlockTarget(id, username);
 			const params = isUnblockLink
-				? ParamApplier.createUnbBlockParamsFromSearchParams(query)
+				? ParamApplier.createUnblockParamsFromSearchParams(query)
 				: ParamApplier.createBlockParamsFromSearchParams(query, target);
 			links.push({
 				anchor: a,
@@ -386,11 +403,15 @@ class AjaxBlock {
 			mw.notify(Messages.get('ajaxblock-notify-error-linknotready'), { type: 'warn' });
 		};
 
-		// Links initialized by a previous update can still be processed
-		const anchors = links
-			.map(({ anchor }) => anchor)
-			.filter((anchor) => !anchor.dataset.ajaxblockBound);
-		anchors.forEach((anchor) => anchor.addEventListener('click', onClick));
+		const /** @type {HTMLAnchorElement[]} */ anchors = [];
+		for (const { anchor } of links) {
+			if (anchor.dataset.ajaxblockBound) {
+				// Links initialized by a previous update can still be processed
+				continue;
+			}
+			anchor.addEventListener('click', onClick);
+			anchors.push(anchor);
+		}
 
 		return () => {
 			anchors.forEach((anchor) => anchor.removeEventListener('click', onClick));
@@ -409,15 +430,15 @@ class AjaxBlock {
 		}
 		anchor.classList.add(clss);
 
-		if (!this.unprocessableLinkTitleAttr) {
-			this.unprocessableLinkTitleAttr =
+		if (AjaxBlock.unprocessableLinkTitleSuffix === null) {
+			AjaxBlock.unprocessableLinkTitleSuffix =
 				Messages.plain('word-separator') +
 				Messages.plain('parentheses', [
 					Messages.get('ajaxblock-link-title-unprocessable', [SCRIPT_NAME]),
 				]);
 		}
 
-		anchor.title += this.unprocessableLinkTitleAttr;
+		anchor.title += AjaxBlock.unprocessableLinkTitleSuffix;
 	}
 
 	/**
@@ -582,7 +603,7 @@ class AjaxBlock {
 				throw new Error('Logic exception', { cause: obj });
 			}
 			if (key === null) {
-				this.markLinkAsUnprocessable(obj.anchor);
+				AjaxBlock.markLinkAsUnprocessable(obj.anchor);
 				continue;
 			}
 
@@ -868,7 +889,7 @@ class AjaxBlock {
 		}
 
 		// Add a click event to each link
-		for (const [_key, links] of this.linkMap) {
+		for (const links of this.linkMap.values()) {
 			for (const data of links) {
 				if (data.anchor.dataset.ajaxblockBound) {
 					continue;
@@ -938,13 +959,7 @@ class AjaxBlock {
 			return;
 		}
 
-		// Prevent unexpected dialog errors from failing silently
-		// eslint-disable-next-line no-useless-catch
-		try {
-			callback();
-		} catch (e) {
-			throw e;
-		}
+		callback();
 	}
 
 	/**
@@ -992,10 +1007,16 @@ class AjaxBlock {
 		}
 		this.processingOneClickEvent = true;
 
+		let released = false;
+		const release = () => {
+			released = true;
+			this.processingOneClickEvent = false;
+			this.dialog.resetDialog();
+		};
+
 		/** @type {AbortCallback} */
 		const onAbort = (reason) => {
-			this.dialog.resetDialog();
-			this.processingOneClickEvent = false;
+			release();
 
 			/** @type {keyof LoadedMessages | false} */
 			let errorMsg = false;
@@ -1012,40 +1033,48 @@ class AjaxBlock {
 			}
 		};
 
-		const processable = this.dialog.prepareDialog(data);
-		if (!processable) {
-			// When prepareDialog() returns false, it issues error notifications to
-			// indicate that the (un)block link is completely unprocessable
-			onAbort('unprocessable');
-			return;
-		}
+		try {
+			const processable = this.dialog.prepareDialog(data);
+			if (!processable) {
+				// When prepareDialog() returns false, it issues error notifications to
+				// indicate that the (un)block link is completely unprocessable
+				onAbort('unprocessable');
+				return;
+			}
 
-		const field = this.dialog.getActiveField();
-		if (!field.getTargetField().isOneClickAllowed()) {
-			// When one-click execution is disallowed, the (un)block must be executed
-			// via the dialog
-			onAbort('nooneclick');
-			return;
-		}
+			const field = this.dialog.getActiveField();
+			if (!field.getTargetField().isOneClickAllowed()) {
+				// When one-click execution is disallowed, the (un)block must be executed
+				// via the dialog
+				onAbort('nooneclick');
+				return;
+			}
 
-		return this.runExecution(data, field, {
-			suppressWarnings,
-			warningContext: 'oneclick',
-			onAbort,
-			onBeforeExecute: () => {
-				// IMPORTANT:
-				// We must reset the dialog here because it is reused to build params
-				// and concurrent executions may call prepareDialog() before this one finishes.
-				//
-				// This effectively detaches execution from dialog state. Nothing after
-				// buildParams() should depend on the dialog.
-				//
-				// If future logic requires dialog state post-execution, this flow must
-				// be refactored to avoid early reset.
-				this.dialog.resetDialog();
-				this.processingOneClickEvent = false;
-			},
-		});
+			await this.runExecution(data, field, {
+				suppressWarnings,
+				warningContext: 'oneclick',
+				onAbort,
+				onBeforeExecute: () => {
+					// IMPORTANT:
+					// We must reset the dialog here because it is reused to build params
+					// and concurrent executions may call prepareDialog() before this one finishes.
+					//
+					// This effectively detaches execution from dialog state. Nothing after
+					// buildParams() should depend on the dialog.
+					//
+					// If future logic requires dialog state post-execution, this flow must
+					// be refactored to avoid early reset.
+					release();
+				},
+			});
+		} catch (e) {
+			// Release the lock, or one-click execution would remain unavailable until the page is
+			// reloaded. If already released, the lock may be held by another operation.
+			if (!released) {
+				release();
+			}
+			throw e;
+		}
 	}
 
 	/**
@@ -1109,16 +1138,12 @@ class AjaxBlock {
 			return;
 		}
 
-		let existingTimeout = AjaxBlock.linkRestorationTimeoutMap.get(key);
-		if (existingTimeout !== undefined) {
-			clearTimeout(existingTimeout);
-			AjaxBlock.linkRestorationTimeoutMap.delete(key);
-		}
+		AjaxBlock.clearLinkRestorationTimeout(key);
 
 		const /** @type {ProcessingBlockLink[]} */ processing = [];
 		for (const linkObj of links) {
 			if (!linkObj.locked) {
-				processing.push(BlockLinkUtil.insertSpinner(linkObj));
+				processing.push(BlockLinkUtils.insertSpinner(linkObj));
 			}
 		}
 		if (!processing.length) {
@@ -1143,11 +1168,13 @@ class AjaxBlock {
 		onBeforeExecute();
 
 		this.pendingCount++;
-		const finalize = () => {
-			this.pendingCount--;
-		};
 		return this.enqueue(() => this.executeInternalDoRequest(data, params, key, processing))
-			.then(finalize, finalize);
+			.catch((e) => {
+				console.error('Failed to process the result of a block/unblock request', e);
+			})
+			.then(() => {
+				this.pendingCount--;
+			});
 	}
 
 	/**
@@ -1162,12 +1189,14 @@ class AjaxBlock {
 		// Perform the block/unblock
 		const request = DEBUG_MODE ? AjaxBlock.testExecute : AjaxBlock.execute;
 
-		/** @type {[string, JQuery<HTMLElement>] | ApiResponseBlock | ApiResponseUnblock} */
-		// @ts-expect-error Type of params isn't inferred correctly
-		const result = await request(params, data).catch((code, err) => {
-			console.error(err);
-			return [code, AjaxBlockServices.getApi().getErrorMessage(err)];
-		});
+		const result = await request(params, data).then(
+			(res) => res, // Needed for type inference; `.catch()` drops the type of `res`
+			/** @returns {[string, JQuery<HTMLElement>]} */
+			(code, err) => {
+				console.error(err);
+				return [code, AjaxBlockServices.getApi().getErrorMessage(err)];
+			}
+		);
 
 		// Update the block store based on the result of the request
 		let options;
@@ -1212,18 +1241,29 @@ class AjaxBlock {
 			return;
 		}
 
-		const existingTimeout = AjaxBlock.linkRestorationTimeoutMap.get(key);
-		if (existingTimeout !== undefined) {
-			clearTimeout(existingTimeout);
-			AjaxBlock.linkRestorationTimeoutMap.delete(key);
-		}
+		AjaxBlock.clearLinkRestorationTimeout(key);
 		AjaxBlock.linkRestorationTimeoutMap.set(
 			key,
 			setTimeout(() => {
-				restorable.forEach(BlockLinkUtil.restoreLink);
+				restorable.forEach(BlockLinkUtils.restoreLink);
 				AjaxBlock.linkRestorationTimeoutMap.delete(key);
 			}, 5000)
 		);
+	}
+
+	/**
+	 * Cancels the scheduled restoration of links, if any. See {@link linkRestorationTimeoutMap}.
+	 *
+	 * @param {string | number} key
+	 * @returns {void}
+	 * @private
+	 */
+	static clearLinkRestorationTimeout(key) {
+		const timeout = AjaxBlock.linkRestorationTimeoutMap.get(key);
+		if (timeout !== undefined) {
+			clearTimeout(timeout);
+			AjaxBlock.linkRestorationTimeoutMap.delete(key);
+		}
 	}
 
 	/**
@@ -1243,15 +1283,15 @@ class AjaxBlock {
 		for (const obj of processing) {
 			if (obj.link.type === params.action) {
 				const marked = code === undefined
-					? BlockLinkUtil.markAsSuccess(obj, params.action)
-					: BlockLinkUtil.markAsFailure(obj, params.action, code);
+					? BlockLinkUtils.markAsSuccess(obj, params.action)
+					: BlockLinkUtils.markAsFailure(obj, params.action, code);
 				if (shouldLock) {
 					marked.link.locked = true;
 				}
 				processed.push(marked);
 				continue;
 			}
-			BlockLinkUtil.restoreLink(obj);
+			BlockLinkUtils.restoreLink(obj);
 		}
 
 		return processed;
@@ -1262,6 +1302,7 @@ class AjaxBlock {
 	 * @param {BlockLink} data
 	 * @param {WarningContext} warningContext If `dialog`, omit the "open dialog when cancelled" option
 	 * @returns {JQuery.Promise<?boolean>} `null` if cancelled AND the AjaxBlockDialog should be opened
+	 * @private
 	 */
 	static confirmWarnings(warnings, data, warningContext) {
 		// Not using OO.ui.confirm to set the disabled state of the Confirm button
@@ -1330,7 +1371,7 @@ class AjaxBlock {
 			);
 		}
 
-		const windowManager = this.getConfirmWindowManager();
+		const windowManager = AjaxBlock.getConfirmWindowManager();
 		windowManager.addWindows([dialog]);
 		const window = windowManager.openWindow(dialog, {
 			actions: [
@@ -1368,29 +1409,17 @@ class AjaxBlock {
 	 * @private
 	 */
 	static getConfirmWindowManager() {
-		if (!this.confirmWindowManager) {
-			this.confirmWindowManager = new OO.ui.WindowManager();
-			$(document.body).append(this.confirmWindowManager.$element);
+		if (!AjaxBlock.confirmWindowManager) {
+			AjaxBlock.confirmWindowManager = new OO.ui.WindowManager();
+			$(document.body).append(AjaxBlock.confirmWindowManager.$element);
 		}
-		return this.confirmWindowManager;
+		return AjaxBlock.confirmWindowManager;
 	}
 
 	/**
-	 * @overload
-	 * @param {BlockParams} params
+	 * @param {BlockParams | UnblockParams} params
 	 * @param {BlockLink} _data
-	 * @returns {JQuery.Promise<ApiResponseBlock>}
-	 */
-	/**
-	 * @overload
-	 * @param {UnblockParams} params
-	 * @param {BlockLink} _data
-	 * @returns {JQuery.Promise<ApiResponseUnblock>}
-	 */
-	/**
-	 * @param {import('ts-essentials').XOR<BlockParams, UnblockParams>} params
-	 * @param {BlockLink} _data
-	 * @returns {JQuery.Promise<import('ts-essentials').XOR<ApiResponseBlock, ApiResponseUnblock>>}
+	 * @returns {JQuery.Promise<ApiResponseBlock | ApiResponseUnblock>}
 	 * @private
 	 */
 	static execute(params, _data) {
@@ -1407,21 +1436,9 @@ class AjaxBlock {
 	}
 
 	/**
-	 * @overload
-	 * @param {BlockParams} params
+	 * @param {BlockParams | UnblockParams} params
 	 * @param {BlockLink} data
-	 * @returns {JQuery.Promise<ApiResponseBlock>}
-	 */
-	/**
-	 * @overload
-	 * @param {UnblockParams} params
-	 * @param {BlockLink} data
-	 * @returns {JQuery.Promise<ApiResponseUnblock>}
-	 */
-	/**
-	 * @param {import('ts-essentials').XOR<BlockParams, UnblockParams>} params
-	 * @param {BlockLink} data
-	 * @returns {JQuery.Promise<import('ts-essentials').XOR<ApiResponseBlock, ApiResponseUnblock>>}
+	 * @returns {JQuery.Promise<ApiResponseBlock | ApiResponseUnblock>}
 	 * @private
 	 */
 	static testExecute(params, data) {
@@ -1455,10 +1472,10 @@ class AjaxBlock {
 					allowusertalk: !!params.allowusertalk,
 					watchuser: !!params.watchuser,
 					partial: !!params.partial,
-					pagerestrictions: params.pagerestrictions ? params.pagerestrictions : [],
-					namespacerestrictions: params.namespacerestrictions ? params.namespacerestrictions.map((n) => +n) : [],
-					createpagenamespacerestrictions: params.createpagenamespacerestrictions ? params.createpagenamespacerestrictions.map((n) => +n) : [],
-					actionrestrictions: params.actionrestrictions ? params.actionrestrictions : [],
+					pagerestrictions: params.pagerestrictions || [],
+					namespacerestrictions: (params.namespacerestrictions || []).map(Number),
+					createpagenamespacerestrictions: (params.createpagenamespacerestrictions || []).map(Number),
+					actionrestrictions: params.actionrestrictions || [],
 				};
 				if (params.watchlistexpiry) {
 					resBlock.watchlistexpiry = params.watchlistexpiry;
@@ -1488,18 +1505,32 @@ class AjaxBlock {
 	}
 }
 /**
+ * Regular expressions to parse block/unblock links, created on first use in
+ * {@link AjaxBlock.collectBlockLinks}.
+ *
  * @type {?import('./window/AjaxBlock').AjaxBlockRegex}
  */
 AjaxBlock.regex = null;
 /**
+ * Text to append to the `title` attribute of unprocessable links.
+ *
  * @type {?string}
  */
-AjaxBlock.unprocessableLinkTitleAttr = null;
+AjaxBlock.unprocessableLinkTitleSuffix = null;
 /**
+ * Window manager used for the warning dialog, initialized in
+ * {@link AjaxBlock.getConfirmWindowManager}.
+ *
  * @type {?OO.ui.WindowManager}
  */
 AjaxBlock.confirmWindowManager = null;
 /**
+ * Timeouts for restoring links to their original form after showing the result of an operation.
+ * The keys are the same as those of {@link BlockLinkMap}.
+ *
+ * When a new operation starts on the same target, the existing timeout must be cleared. Otherwise,
+ * the links would be restored while the operation is still in progress.
+ *
  * @type {Map<string | number, ReturnType<typeof setTimeout>>}
  */
 AjaxBlock.linkRestorationTimeoutMap = new Map();
@@ -1542,7 +1573,7 @@ const _storageKeys = {
  * @typedef {T | false | null} NullableFalseable
  */
 /**
- * @typedef {object} CashedServiceData
+ * @typedef {object} CachedServiceData
  * @prop {NullableFalseable<Services['actionRestrictions']>} actionRestrictions
  * @prop {NullableFalseable<Services['blockPageAliases']>} blockPageAliases
  * @prop {NullableFalseable<'1' | '0'>} enableMultiblocks
@@ -1598,30 +1629,30 @@ class AjaxBlockServices {
 				specialNamespaceAliases.push(alias);
 			}
 		}
-		this.setService('specialNamespaceAliases', specialNamespaceAliases);
+		AjaxBlockServices.setService('specialNamespaceAliases', specialNamespaceAliases);
 
 		// Cached action restrictions
-		/** @type {CashedServiceData['actionRestrictions']} */
+		/** @type {CachedServiceData['actionRestrictions']} */
 		const cachedRestrictions = mw.storage.getObject(_storageKeys.actionRestrictions);
 		if (isStringArray(cachedRestrictions)) {
-			this.setService('actionRestrictions', cachedRestrictions);
+			AjaxBlockServices.setService('actionRestrictions', cachedRestrictions);
 		}
 
 		// Cached block page aliases
-		/** @type {CashedServiceData['blockPageAliases']} */
+		/** @type {CachedServiceData['blockPageAliases']} */
 		const cachedAliases = mw.storage.getObject(_storageKeys.blockPageAliases);
 		if (
 			cachedAliases &&
 			Array.isArray(cachedAliases.Block) &&
 			Array.isArray(cachedAliases.Unblock)
 		) {
-			this.setService('blockPageAliases', cachedAliases);
-			this.getBlockPageAliases();
+			AjaxBlockServices.setService('blockPageAliases', cachedAliases);
+			AjaxBlockServices.getBlockPageAliases();
 		}
 
 		// Cached multiblocks configuration
 		let mbEnabledKnown = false;
-		/** @type {CashedServiceData['enableMultiblocks']} */
+		/** @type {CachedServiceData['enableMultiblocks']} */
 		// @ts-expect-error string is actually '1' | '0'
 		const cachedMbEnabled = mw.storage.get(_storageKeys.enableMultiblocks);
 		if (typeof cachedMbEnabled === 'string') {
@@ -1632,7 +1663,7 @@ class AjaxBlockServices {
 		// Cached support status of optional block parameters
 		const optionalParams = typedKeys(supportedBlockParams);
 		let optionalParamsKnown = false;
-		/** @type {CashedServiceData['supportedBlockParams']} */
+		/** @type {CachedServiceData['supportedBlockParams']} */
 		const cachedParams = mw.storage.getObject(_storageKeys.supportedBlockParams);
 		// Ignore caches created before a new parameter was added to the list
 		if (isObject(cachedParams) && optionalParams.every((key) => typeof cachedParams[key] === 'boolean')) {
@@ -1643,58 +1674,58 @@ class AjaxBlockServices {
 		}
 
 		// Cached language information
-		/** @type {CashedServiceData['languageAutonyms']} */
+		/** @type {CachedServiceData['languageAutonyms']} */
 		const cachedAutonyms = mw.storage.getObject(_storageKeys.languageAutonyms);
-		if (isObject(cachedAutonyms) && AjaxBlockConfigLanguageOptions.supported.every((code) => typeof cachedAutonyms[code] === 'string')) {
-			this.setService('languageAutonyms', cachedAutonyms);
+		if (isObject(cachedAutonyms) && AjaxBlockConfigLanguageOptions.SUPPORTED.every((code) => typeof cachedAutonyms[code] === 'string')) {
+			AjaxBlockServices.setService('languageAutonyms', cachedAutonyms);
 		}
 
 		// Cached LTA names (for jawiki)
 		const isJawiki = wgWikiID === 'jawiki';
-		/** @type {CashedServiceData['ltaNames']} */
+		/** @type {CachedServiceData['ltaNames']} */
 		const cachedLtaNames = isJawiki && mw.storage.getObject(_storageKeys.ltaNames);
 		if (isObject(cachedLtaNames) && isStringArray(cachedLtaNames.vip) && isStringArray(cachedLtaNames.lta)) {
-			this.setService('ltaNames', cachedLtaNames);
+			AjaxBlockServices.setService('ltaNames', cachedLtaNames);
 		}
 
 		// Cached user permissions
-		/** @type {CashedServiceData['permissions']} */
+		/** @type {CachedServiceData['permissions']} */
 		const cachedPermissions = mw.storage.getObject(_storageKeys.permissions);
 		if (isObject(cachedPermissions) && isStringArray(cachedPermissions.rights) && isStringArray(cachedPermissions.localBlockingGroups)) {
-			this.setService(
+			AjaxBlockServices.setService(
 				'permissionManager',
 				new PermissionManager(new Set(cachedPermissions.rights), new Set(cachedPermissions.localBlockingGroups))
 			);
 		}
 
 		const /** @type {JQuery.Promise<void>[]} */ requests = [];
-		const api = this.getApi();
+		const api = AjaxBlockServices.getApi();
 
 		// Query siteinfo/userinfo if needed
 		const needsAutonyms = AjaxBlockConfig.isConfigPage();
 		if (
-			!this.hasService('blockPageAliases') ||
-			!this.hasService('permissionManager') ||
-			(!this.hasService('languageAutonyms') && needsAutonyms)
+			!AjaxBlockServices.hasService('blockPageAliases') ||
+			!AjaxBlockServices.hasService('permissionManager') ||
+			(!AjaxBlockServices.hasService('languageAutonyms') && needsAutonyms)
 		) {
 			const params = Object.create(null);
 			params.meta = [];
 			const /** @type {string[]} */ siprop = [];
 
-			if (!this.hasService('blockPageAliases')) {
+			if (!AjaxBlockServices.hasService('blockPageAliases')) {
 				siprop.push('specialpagealiases');
 			}
 
-			if (!this.hasService('permissionManager')) {
+			if (!AjaxBlockServices.hasService('permissionManager')) {
 				siprop.push('usergroups');
 				params.meta.push('userinfo');
 				params.uiprop = 'rights';
 			}
 
-			if (!this.hasService('languageAutonyms') && needsAutonyms) {
+			if (!AjaxBlockServices.hasService('languageAutonyms') && needsAutonyms) {
 				params.meta.push('languageinfo');
 				params.liprop = 'autonym';
-				params.licode = AjaxBlockConfigLanguageOptions.supported.join('|');
+				params.licode = AjaxBlockConfigLanguageOptions.SUPPORTED.join('|');
 			}
 
 			if (siprop.length) {
@@ -1725,7 +1756,7 @@ class AjaxBlockServices {
 						const targets = /** @type {BlockPageNames[]} */ (['Block', 'Unblock']);
 						if (targets.every((name) => Array.isArray(map[name]) && map[name].length)) {
 							mw.storage.setObject(_storageKeys.blockPageAliases, map, daysInSeconds(3));
-							this.setService('blockPageAliases', map);
+							AjaxBlockServices.setService('blockPageAliases', map);
 						}
 					}
 
@@ -1746,7 +1777,7 @@ class AjaxBlockServices {
 							{ rights, localBlockingGroups },
 							daysInSeconds(3)
 						);
-						this.setService(
+						AjaxBlockServices.setService(
 							'permissionManager',
 							new PermissionManager(new Set(rights), new Set(localBlockingGroups))
 						);
@@ -1757,16 +1788,16 @@ class AjaxBlockServices {
 						for (const [code, { autonym }] of Object.entries(languageinfo)) {
 							langMap[code] = autonym;
 						}
-						if (AjaxBlockConfigLanguageOptions.supported.every((code) => typeof langMap[code] === 'string')) {
+						if (AjaxBlockConfigLanguageOptions.SUPPORTED.every((code) => typeof langMap[code] === 'string')) {
 							mw.storage.setObject(_storageKeys.languageAutonyms, langMap, daysInSeconds(14));
-							this.setService('languageAutonyms', langMap);
+							AjaxBlockServices.setService('languageAutonyms', langMap);
 						}
 					}
 
 					if (
-						!this.hasService('blockPageAliases') ||
-						!this.hasService('permissionManager') ||
-						(!this.hasService('languageAutonyms') && needsAutonyms)
+						!AjaxBlockServices.hasService('blockPageAliases') ||
+						!AjaxBlockServices.hasService('permissionManager') ||
+						(!AjaxBlockServices.hasService('languageAutonyms') && needsAutonyms)
 					) {
 						return failAsEmptyResult(res, jqXHR);
 					}
@@ -1775,7 +1806,7 @@ class AjaxBlockServices {
 		}
 
 		// Fetch paraminfo if needed
-		if (!this.hasService('actionRestrictions') || !mbEnabledKnown || !optionalParamsKnown) {
+		if (!AjaxBlockServices.hasService('actionRestrictions') || !mbEnabledKnown || !optionalParamsKnown) {
 			requests.push(
 				api.get({
 					action: 'paraminfo',
@@ -1797,7 +1828,7 @@ class AjaxBlockServices {
 					);
 
 					const done = () => {
-						return this.hasService('actionRestrictions') && mbEnabledKnown;
+						return AjaxBlockServices.hasService('actionRestrictions') && mbEnabledKnown;
 					};
 					for (const { name, type, limit } of mod.parameters) {
 						if (name === 'pagerestrictions' && typeof limit === 'number') {
@@ -1818,7 +1849,7 @@ class AjaxBlockServices {
 						if (name === 'actionrestrictions' && Array.isArray(type)) {
 							const actions = type;
 							mw.storage.setObject(_storageKeys.actionRestrictions, actions, daysInSeconds(7));
-							this.setService('actionRestrictions', actions);
+							AjaxBlockServices.setService('actionRestrictions', actions);
 						}
 						if (done()) {
 							break;
@@ -1832,11 +1863,11 @@ class AjaxBlockServices {
 		}
 
 		// On jawiki, fetch LTA names if needed
-		if (isJawiki && !this.hasService('ltaNames')) {
+		if (isJawiki && !AjaxBlockServices.hasService('ltaNames')) {
 			requests.push(
 				AjaxBlockServices.fetchLTANames().then((ltaNames) => {
 					mw.storage.setObject(_storageKeys.ltaNames, ltaNames, daysInSeconds(3));
-					this.setService('ltaNames', ltaNames);
+					AjaxBlockServices.setService('ltaNames', ltaNames);
 				})
 			);
 		}
@@ -1850,7 +1881,7 @@ class AjaxBlockServices {
 	}
 
 	/**
-	 * @returns {JQuery.Promise<Exclude<CashedServiceData['ltaNames'], false | null>>}
+	 * @returns {JQuery.Promise<Exclude<CachedServiceData['ltaNames'], false | null>>}
 	 * @private
 	 */
 	static fetchLTANames() {
@@ -1942,40 +1973,47 @@ class AjaxBlockServices {
 	}
 
 	static getActionRestrictions() {
-		return this.getService('actionRestrictions');
+		return AjaxBlockServices.getService('actionRestrictions');
 	}
 
 	static getApi() {
-		return this.getService('api');
+		return AjaxBlockServices.getService('api');
 	}
 
 	static getBlockPageAliases() {
-		return this.getService('blockPageAliases');
+		return AjaxBlockServices.getService('blockPageAliases');
 	}
 
 	static getConfig() {
-		return this.getService('config');
+		return AjaxBlockServices.getService('config');
 	}
 
 	static getLanguageAutonyms() {
-		return this.getService('languageAutonyms');
+		return AjaxBlockServices.getService('languageAutonyms');
 	}
 
 	static getLTANames() {
-		return wgWikiID !== 'jawiki' ? null : this.getService('ltaNames');
+		return wgWikiID !== 'jawiki' ? null : AjaxBlockServices.getService('ltaNames');
 	}
 
 	static getPermissionManager() {
-		return this.getService('permissionManager');
+		return AjaxBlockServices.getService('permissionManager');
 	}
 
 	static getSpecialNamespaceAliases() {
-		return this.getService('specialNamespaceAliases');
+		return AjaxBlockServices.getService('specialNamespaceAliases');
 	}
 }
 
-class BlockLinkUtil {
+class BlockLinkUtils {
 
+	/**
+	 * Creates a loading spinner, mainly used to show that a block/unblock link is being processed.
+	 *
+	 * This isn't specific to links, and can also be used for other purposes.
+	 *
+	 * @returns {HTMLImageElement}
+	 */
 	static getSpinner() {
 		const spinner = new Image();
 		spinner.src = '//upload.wikimedia.org/wikipedia/commons/4/42/Loading.gif';
@@ -2005,14 +2043,15 @@ class BlockLinkUtil {
 	 */
 	static insertSpinner(linkObj) {
 		// If the link is already wrapped, reset it to the original shape
-		if (linkObj.anchor.classList.contains('ajaxblock-hiddenlink') && linkObj.anchor.parentElement) {
-			linkObj.anchor.parentElement.before(linkObj.anchor);
-			linkObj.anchor.parentElement.remove();
+		const oldWrapper = linkObj.anchor.parentElement;
+		if (linkObj.anchor.classList.contains('ajaxblock-hiddenlink') && oldWrapper) {
+			oldWrapper.before(linkObj.anchor);
+			oldWrapper.remove();
 		}
 
 		// Create a <span> element with a loading spinner
 		const wrapper = document.createElement('span');
-		const spinner = this.getSpinner();
+		const spinner = BlockLinkUtils.getSpinner();
 		wrapper.appendChild(spinner);
 
 		// Insert the <span> immediately before the anchor and also move the anchor into the span
@@ -2050,13 +2089,13 @@ class BlockLinkUtil {
 	 * @returns {ProcessedBlockLink}
 	 */
 	static markAsFailure(linkObj, action, code) {
-		if (this.messageCache.failure[action] === null) {
+		if (BlockLinkUtils.messageCache.failure[action] === null) {
 			// Messages used here:
 			// - ajaxblock-result-block-failure
 			// - ajaxblock-result-unblock-failure
-			this.messageCache.failure[action] = Messages.get(`ajaxblock-result-${action}-failure`);
+			BlockLinkUtils.messageCache.failure[action] = Messages.get(`ajaxblock-result-${action}-failure`);
 		}
-		const errorMsg = mw.format(this.messageCache.failure[action], code);
+		const errorMsg = mw.format(BlockLinkUtils.messageCache.failure[action], code);
 
 		const { link, spinner, wrapper } = linkObj;
 		wrapper.classList.add('ajaxblock-processed');
@@ -2076,13 +2115,13 @@ class BlockLinkUtil {
 	 * @returns {ProcessedBlockLink}
 	 */
 	static markAsSuccess(linkObj, action) {
-		if (this.messageCache.success[action] === null) {
+		if (BlockLinkUtils.messageCache.success[action] === null) {
 			// Messages used here:
 			// - ajaxblock-result-block-success
 			// - ajaxblock-result-unblock-success
-			this.messageCache.success[action] = Messages.get(`ajaxblock-result-${action}-success`);
+			BlockLinkUtils.messageCache.success[action] = Messages.get(`ajaxblock-result-${action}-success`);
 		}
-		const successMsg = this.messageCache.success[action];
+		const successMsg = BlockLinkUtils.messageCache.success[action];
 
 		const { link, spinner, wrapper } = linkObj;
 		wrapper.classList.add('ajaxblock-processed');
@@ -2095,9 +2134,14 @@ class BlockLinkUtil {
 	}
 }
 /**
+ * Cache of the result messages shown in place of processed (un)block links.
+ * Each message is `null` until first used.
+ *
+ * Failure messages are cached with `$1` (the error code) left unreplaced.
+ *
  * @type {Record<'failure' | 'success', Record<BlockLink['type'], ?string>>}
  */
-BlockLinkUtil.messageCache = {
+BlockLinkUtils.messageCache = {
 	failure: {
 		block: null,
 		unblock: null,
@@ -2128,7 +2172,7 @@ class PermissionManager {
 		//     wgGlobalGroups.push('global-sysop');
 		// }
 
-		const globalBlockingGroups = new Set(Object.keys(DropdownUtil.globalActionGroupMap));
+		const globalBlockingGroups = new Set(Object.keys(DropdownUtils.globalActionGroupMap));
 
 		/**
 		 * A list of permissions the user has.
@@ -2223,19 +2267,24 @@ class PermissionManager {
 	 * @returns {string[]}
 	 */
 	static filterUsedRights(permissions) {
-		return permissions.filter((perm) => PermissionManager.usedRights.has(perm));
+		return permissions.filter((perm) => PermissionManager.USED_RIGHTS.has(perm));
 	}
 }
 /**
+ * User rights checked in this class. Other rights are dropped before caching, so any right
+ * passed to {@link PermissionManager.isAllowed} must be listed here.
+ *
  * @type {ReadonlySet<string>}
  */
-PermissionManager.usedRights = new Set([
+PermissionManager.USED_RIGHTS = new Set([
 	'block', 'deferredblock', 'hideuser', 'apihighlimits',
 ]);
 
 class BlockLookup {
 
 	/**
+	 * Fetches active blocks by username and block ID, without duplicates.
+	 *
 	 * @param {Set<string>} users
 	 * @param {Set<number>} ids
 	 * @returns {JQuery.Promise<ApiResponseQueryListBlocks[]>}
@@ -2308,13 +2357,16 @@ class BlockLookup {
 	}
 
 	/**
-	 * @param {Set<string>} users
-	 * @param {Set<number>} ids
-	 * @returns {JQuery.Promise<BlockLookup>}
+	 * Creates a new instance with the active blocks of the given targets. Targets that aren't
+	 * blocked have no entry in the instance.
+	 *
+	 * @param {Set<string>} users Usernames and IP addresses.
+	 * @param {Set<number>} ids Block IDs, for links that specify a block by ID.
+	 * @returns {JQuery.Promise<BlockLookup>} Rejects if any of the requests fails.
 	 */
 	static newFromTargets(users, ids) {
-		return this.fetch(users, ids).then((blocks) => {
-			return new this(blocks);
+		return BlockLookup.fetch(users, ids).then((blocks) => {
+			return new BlockLookup(blocks);
 		});
 	}
 
@@ -2595,7 +2647,7 @@ class BlockTarget {
 	 * @see SpecialBlock::getTargetInternal
 	 */
 	static validate(subpage, query) {
-		let id = this.validateBlockId(query.get('id'));
+		let id = BlockTarget.validateBlockId(query.get('id'));
 
 		const possibleTargets = [
 			query.get('wpTarget'),
@@ -2608,11 +2660,11 @@ class BlockTarget {
 		for (const t of possibleTargets) {
 			if (t && /^#\d+$/.test(t)) {
 				if (!id) {
-					id = this.validateBlockId(t.slice(1));
+					id = BlockTarget.validateBlockId(t.slice(1));
 				}
 				continue;
 			}
-			const validated = this.validateUsername(t);
+			const validated = BlockTarget.validateUsername(t);
 			if (validated !== null) { // Note: this is never an empty string
 				target = validated;
 				break;
@@ -2651,10 +2703,11 @@ class BlockTarget {
 		username = clean(username);
 		if (mw.util.isIPAddress(username, true)) {
 			username = /** @type {string} */ (mw.util.sanitizeIP(username));
-		} else if (!username || this.regex.invalidUsername.test(username)) {
+		} else if (!username || /[/@#<>[\]|{}:]|^(\d{1,3}\.){3}\d{1,3}$/.test(username)) {
 			return null;
-		} else if (!this.regex.firstGeorgian.test(username)) {
-			username = Messages.ucFirst(username);
+		} else {
+			const [first] = username;
+			username = mw.Title.phpCharToUpper(first) + username.slice(first.length);
 		}
 		return username;
 	}
@@ -2801,10 +2854,6 @@ class BlockTarget {
 		return anchor;
 	}
 }
-BlockTarget.regex = {
-	invalidUsername: /[/@#<>[\]|{}:]|^(\d{1,3}\.){3}\d{1,3}$/,
-	firstGeorgian: /^[\u10A0-\u10FF]/,
-};
 
 class Messages {
 
@@ -2832,30 +2881,29 @@ class Messages {
 	 */
 	static loadMessagesIfMissing(messages) {
 		const userLang = AjaxBlockServices.getConfig().getLanguage();
-		const storageKey = this.storageKey + '-' + userLang;
+		const storageKey = Messages.STORAGE_KEY_PREFIX + userLang;
 
 		// Hydrate cache
 		/** @type {Record<string, string> | false | null} */
 		const cached = mw.storage.getObject(storageKey);
 		if (cached && isStringArray(Object.values(cached))) {
-			this.map.set(cached);
+			Messages.map.set(cached);
 		}
 
 		const /** @type {Set<string>} */ queue = new Set();
-		const /** @type {Set<string>} */ seen = new Set();
 		const /** @type {Set<string>} */ containsInt = new Set();
 
 		// Seed queue
 		for (const key of messages) {
-			const msg = this.map.get(key);
+			const msg = Messages.map.get(key);
 
 			if (msg !== null) {
 				// Resolve `{{int:...}}` and collect any missing dependencies
-				const unparsed = this.parseInt(msg, key);
+				const unparsed = Messages.parseInt(msg, key);
 				if (unparsed.size > 0) {
 					containsInt.add(key);
 					for (const dep of unparsed) {
-						if (!this.map.exists(dep)) {
+						if (!Messages.map.exists(dep)) {
 							queue.add(dep);
 						}
 					}
@@ -2872,6 +2920,7 @@ class Messages {
 
 		const apilimit = AjaxBlockServices.getPermissionManager().getApiLimit();
 		const /** @type {Record<string, string>} */ loadedMessages = Object.create(null);
+		const /** @type {Set<string>} */ seen = new Set();
 
 		return (
 			/**
@@ -2963,7 +3012,7 @@ class Messages {
 					}
 
 					if (!$.isEmptyObject(newCache)) {
-						mw.storage.setObject(storageKey, newCache, daysInSeconds(1));
+						mw.storage.setObject(storageKey, newCache, daysInSeconds(3));
 					}
 
 					return added;
@@ -2991,9 +3040,10 @@ class Messages {
 		const missingKeys = new Set();
 
 		msg = msg.replace(/\{\{\s*int:([^}]+)\}\}/g, /** @param {string} rawKey */ (match, rawKey) => {
-			const parsedKey = this.lcFirst(clean(rawKey));
+			// Message keys start with a lowercase letter
+			const parsedKey = clean(rawKey).replace(/^./, (c) => c.toLowerCase());
 			/** @type {?string} */
-			const replacement = this.map.get(parsedKey);
+			const replacement = Messages.map.get(parsedKey);
 			if (replacement !== null) {
 				return replacement;
 			} else {
@@ -3004,7 +3054,7 @@ class Messages {
 
 		// Update the message only if it was modified
 		if (msg !== original) {
-			this.map.set(key, msg);
+			Messages.map.set(key, msg);
 		}
 
 		return missingKeys;
@@ -3019,14 +3069,12 @@ class Messages {
 	 * @param {object} [options] Additional options.
 	 * @param {import('./window/AjaxBlock').StringMethodKeys<mw.Message>} [options.method='text']
 	 * Method of `mw.message` to use. Defaults to `text`.
-	 * @param {boolean} [options.restoreTags=false] For `method='parse'`, whether to restore angle brackets
-	 * to use the message as raw HTML. Defaults to `false`.
 	 * @returns {LoadedMessages[K]} The message as a string.
 	 * @todo Parsed messages should be cached
 	 */
 	static get(key, params = [], options = {}) {
-		const { method = 'text', restoreTags = false } = options;
-		let ret = new mw.Message(this.map, key, params)[method]();
+		const { method = 'text' } = options;
+		let ret = new mw.Message(Messages.map, key, params)[method]();
 		const unparsable = Array.from(ret.match(/⧼[^⧽]+⧽/g) || []);
 		if (unparsable.length) {
 			throw new Error('Encountered unparsable message(s): ' + unparsable.join(', '));
@@ -3041,14 +3089,6 @@ class Messages {
 			});
 			ret = $html.html();
 		}
-		if (method === 'parse' && restoreTags) {
-			ret = ret
-				// .replace(/&#039;/g, '\'')
-				// .replace(/&quot;/g, '"')
-				.replace(/&lt;/g, '<')
-				.replace(/&gt;/g, '>');
-				// .replace(/&amp;/g, '&');
-		}
 		return ret;
 	}
 
@@ -3059,23 +3099,7 @@ class Messages {
 	 * @returns {LoadedMessages[K]} The message as a string.
 	 */
 	static plain(key, params) {
-		return this.get(key, params, { method: 'plain' });
-	}
-
-	/**
-	 * @param {string} message
-	 * @returns {string}
-	 */
-	static ucFirst(message) {
-		return message.charAt(0).toUpperCase() + message.slice(1);
-	}
-
-	/**
-	 * @param {string} message
-	 * @returns {string}
-	 */
-	static lcFirst(message) {
-		return message.charAt(0).toLowerCase() + message.slice(1);
+		return Messages.get(key, params, { method: 'plain' });
 	}
 
 	/**
@@ -3089,10 +3113,10 @@ class Messages {
 		let /** @type {Record<string, string | Record<string, string>>} */ options = Object.create(null);
 		let /** @type {string | false} */ optgroup = false;
 
-		if (this.cache[msgKey]) {
-			options = this.cache[msgKey];
+		if (Messages.cache[msgKey]) {
+			options = Messages.cache[msgKey];
 		} else {
-			for (const rawOption of this.get(msgKey, [], { method: 'plain' }).split('\n')) {
+			for (const rawOption of Messages.plain(msgKey).split('\n')) {
 				const value = clean(rawOption);
 				if (value === '') {
 					continue;
@@ -3124,12 +3148,12 @@ class Messages {
 					options[value] = value;
 				}
 			}
-			this.cache[msgKey] = options;
+			Messages.cache[msgKey] = options;
 		}
 
 		// Adapted from listDropdownOptionsOoui
 		const /** @type {OO.ui.MenuOptionWidget[]} */ items = [
-			new OO.ui.MenuOptionWidget({ data: '', label: this.get('htmlform-selectorother-other') }),
+			new OO.ui.MenuOptionWidget({ data: '', label: Messages.get('htmlform-selectorother-other') }),
 		];
 		for (const [text, value] of Object.entries(options)) {
 			if (typeof value === 'object') {
@@ -3145,7 +3169,7 @@ class Messages {
 	}
 
 	static supportsIndefReasonDropdown() {
-		return this.map.exists('ipbreason-indef-dropdown');
+		return Messages.map.exists('ipbreason-indef-dropdown');
 	}
 
 	/**
@@ -3173,11 +3197,11 @@ class Messages {
 	 * @returns {Map<string, string>}
 	 */
 	static parseOptionsMessage(msgKey) {
-		if (this.cache[msgKey]) {
-			return this.cache[msgKey];
+		if (Messages.cache[msgKey]) {
+			return Messages.cache[msgKey];
 		}
 
-		const message = clean(this.get(msgKey, [], { method: 'plain' }));
+		const message = clean(Messages.plain(msgKey));
 		/** @type {Map<string, string>} */
 		const ret = new Map();
 		if (message === '-') {
@@ -3189,9 +3213,7 @@ class Messages {
 				el = `${el}:${el}`;
 			}
 			// Extract the two parts.
-			let [label, value] = el.split(':');
-			label.trim();
-			value.trim();
+			let [label, value] = el.split(':').map((s) => s.trim());
 			if (mw.util.isInfinity(value)) {
 				// Consistently use 'infinity' for a value of infinity
 				value = EXPIRY_INFINITE;
@@ -3199,7 +3221,7 @@ class Messages {
 			ret.set(label, value);
 		});
 
-		this.cache[msgKey] = ret;
+		Messages.cache[msgKey] = ret;
 		return ret;
 	}
 
@@ -3217,6 +3239,7 @@ class Messages {
 		if (!itemCount) {
 			return '';
 		}
+		list = list.slice();
 		let text = /** @type {string} */ (list.pop());
 		if (itemCount > 1) {
 			const and = Messages.plain('and');
@@ -3463,7 +3486,7 @@ Messages.i18n = {
 		'ajaxblock-config-label-tab-global': 'グローバル',
 		'ajaxblock-config-label-tab-local': 'ローカル',
 		'ajaxblock-config-label-tab-misc': 'その他',
-		'ajaxblock-config-label-default': '規定値',
+		'ajaxblock-config-label-default': '既定値',
 		'ajaxblock-config-label-languages-layout': '言語設定',
 		'ajaxblock-config-label-languages-used': '使用言語',
 		'ajaxblock-config-placeholder-languages-used': '言語を追加',
@@ -3529,9 +3552,9 @@ Messages.i18n = {
 	},
 };
 /**
- * Key for `mw.storage` to cache some messages.
+ * Prefix of the `mw.storage` keys used to cache messages. Followed by a language code.
  */
-Messages.storageKey = 'AjaxBlock-messages';
+Messages.STORAGE_KEY_PREFIX = 'AjaxBlock-messages-';
 /**
  * @type {CachedMessage}
  */
@@ -3546,7 +3569,7 @@ Messages.cache = Object.create(null);
  */
 Messages.map = new mw.Map();
 
-class DropdownUtil {
+class DropdownUtils {
 
 	/**
 	 * @param {OO.ui.DropdownWidget} dropdown
@@ -3566,7 +3589,7 @@ class DropdownUtil {
 	 */
 	static selectInfinity(dropdown) {
 		dropdown.getMenu().selectItemByData(EXPIRY_INFINITE);
-		this.assertOneOptionSelected(dropdown);
+		DropdownUtils.assertOneOptionSelected(dropdown);
 	}
 
 	/**
@@ -3574,7 +3597,7 @@ class DropdownUtil {
 	 */
 	static selectOther(dropdown) {
 		dropdown.getMenu().selectItemByData('');
-		this.assertOneOptionSelected(dropdown);
+		DropdownUtils.assertOneOptionSelected(dropdown);
 	}
 
 	/**
@@ -3648,7 +3671,7 @@ class DropdownUtil {
 	 * @throws {Error} If the "other" option is selected
 	 */
 	static getSelectedOptionValueThrow(dropdown) {
-		const value = this.getSelectedOptionValue(dropdown);
+		const value = DropdownUtils.getSelectedOptionValue(dropdown);
 		if (value === null) {
 			throw new Error('The "other" option cannot be selected');
 		}
@@ -3700,7 +3723,7 @@ class DropdownUtil {
 		/** @type {OO.ui.ComboBoxInputWidget.Option[]} */
 		const options = [];
 
-		for (const [group, { page }] of Object.entries(DropdownUtil.globalActionGroupMap)) {
+		for (const [group, { page }] of Object.entries(DropdownUtils.globalActionGroupMap)) {
 			if (!relevantGroups.has(group)) {
 				continue;
 			}
@@ -3720,7 +3743,7 @@ class DropdownUtil {
  *
  * @type {Record<string, { page: string; regex: RegExp }>}
  */
-DropdownUtil.globalActionGroupMap = {
+DropdownUtils.globalActionGroupMap = {
 	'global-sysop': {
 		page: 'GS',
 		regex: /[gG]lobal[- ][sS]ysop [aA]ction/,
@@ -3901,7 +3924,7 @@ function AjaxBlockDialogFactory() {
 			// Apply preset block options
 			const presets = AjaxBlockServices.getConfig().getPresets('merged');
 			this.paramApplierPromiseMap = [this.blockNamed, this.blockTemp, this.blockIp].reduce((acc, blockUser) => {
-				const targetType = blockUser.getPresetType();
+				const targetType = blockUser.getTargetType();
 				const preset = presets.get(targetType);
 				if (!preset) {
 					console.error(`Preset "${targetType}" is not found`);
@@ -3954,17 +3977,15 @@ function AjaxBlockDialogFactory() {
 			this.content.toggle(true);
 
 			// Set target and check if any additional processes should be handled to open the dialog
-			const targetHandler = field.initTarget(data.target);
-			if (targetHandler.type === 'message') {
+			const { message, log } = field.initTarget(data.target);
+			if (message !== undefined) {
 				// There's a blocker to open the dialog
-				mw.notify(
-					$('<span>').append(targetHandler.message()),
-					{ type: 'error' }
-				);
+				mw.notify($('<span>').append(message), { type: 'error' });
 				return false;
-			} else if (targetHandler.type === 'log') {
+			}
+			if (log) {
 				// Block log lines should be generated asynchronously
-				this.blockLogGenerator = targetHandler.log;
+				this.blockLogGenerator = log;
 			}
 			return true;
 		}
@@ -4366,7 +4387,7 @@ class WatchUserField {
 		 */
 		this.watchlistExpiry = new OO.ui.DropdownWidget({
 			menu: {
-				items: DropdownUtil.getDurationMenuOptions('watchlist-expiry-options'),
+				items: DropdownUtils.getDurationMenuOptions('watchlist-expiry-options'),
 			},
 		});
 		/**
@@ -4394,7 +4415,7 @@ class WatchUserField {
 
 		// Initialize fields
 		this.$element.append(this.optionsFieldset.$element);
-		DropdownUtil.selectInfinity(this.watchlistExpiry);
+		DropdownUtils.selectInfinity(this.watchlistExpiry);
 		this.watchlistExpiryLayout.toggle(false); // Hide the expiry field (since the checkbox isn't checked)
 
 		// When the "watch user" checkbox is checked/unchecked, show/hide the expiry field
@@ -4428,7 +4449,7 @@ class WatchUserField {
 	}
 
 	getWatchlistExpiry() {
-		return DropdownUtil.getSelectedOptionValueThrow(this.watchlistExpiry);
+		return DropdownUtils.getSelectedOptionValueThrow(this.watchlistExpiry);
 	}
 
 	/**
@@ -4444,7 +4465,7 @@ class WatchUserField {
 		if (item) {
 			menu.selectItem(item);
 		} else {
-			DropdownUtil.selectInfinity(this.watchlistExpiry);
+			DropdownUtils.selectInfinity(this.watchlistExpiry);
 		}
 		return this;
 	}
@@ -4470,10 +4491,14 @@ class BlockField extends WatchUserField {
 
 	/**
 	 * @param {object} [options]
-	 * @param {OnResize} [options.onResize]
-	 * @param {boolean} [options.omitMainLabel] Default: `false`
-	 * @param {boolean} [options.enableReasonSuffix] Default: `false`
-	 * @param {string[]} [options.customReasons] Passed to {@link insertCustomReasons}
+	 * @param {OnResize} [options.onResize] Called when showing or hiding fields changes the height.
+	 * @param {boolean} [options.omitMainLabel=false] Whether to omit the "Block" heading from the
+	 * main fieldset.
+	 * @param {boolean} [options.enableReasonSuffix=false] Whether to add a combobox for a reason
+	 * suffix such as "(global sysop action)". It's added only if the user can block on this wiki
+	 * solely through global groups.
+	 * @param {string[]} [options.customReasons] Custom reasons to add to the reason dropdowns.
+	 * Defaults to the user's saved ones.
 	 */
 	constructor(options = {}) {
 		const { onResize = () => {}, omitMainLabel = false, enableReasonSuffix = false, customReasons } = options;
@@ -4489,7 +4514,7 @@ class BlockField extends WatchUserField {
 			!permissionManager.canBlock('local') &&
 			permissionManager.canBlock('global')
 		) {
-			reasonSuffixOptions = DropdownUtil.createGlobalGroupSuffixOptions(permissionManager.getRelevantBlockingGroups('global'));
+			reasonSuffixOptions = DropdownUtils.createGlobalGroupSuffixOptions(permissionManager.getRelevantBlockingGroups('global'));
 		}
 
 		/**
@@ -4499,7 +4524,7 @@ class BlockField extends WatchUserField {
 		 */
 		this.expiry = new OO.ui.DropdownWidget({
 			menu: {
-				items: DropdownUtil.getDurationMenuOptions('ipboptions'),
+				items: DropdownUtils.getDurationMenuOptions('ipboptions'),
 			},
 		});
 		/**
@@ -4855,20 +4880,20 @@ class BlockField extends WatchUserField {
 	 */
 	initializeFields(onResize, customReasons) {
 		// Initialize expiry as "infinity"
-		DropdownUtil.selectInfinity(this.expiry);
+		DropdownUtils.selectInfinity(this.expiry);
 
 		// Initialize reason dropdowns as "other"
-		DropdownUtil.selectOther(this.reasonPrimary);
+		DropdownUtils.selectOther(this.reasonPrimary);
 		if (this.reasonPrimaryIndef && this.reasonPrimaryIndefLayout) {
 			this.reasonPrimaryLayout.toggle(false);
 			this.reasonPrimaryIndefLayout.toggle(true);
-			DropdownUtil.selectOther(this.reasonPrimaryIndef);
+			DropdownUtils.selectOther(this.reasonPrimaryIndef);
 		}
-		DropdownUtil.selectOther(this.reasonSecondary);
+		DropdownUtils.selectOther(this.reasonSecondary);
 		if (this.reasonSecondaryIndef && this.reasonSecondaryIndefLayout) {
 			this.reasonSecondaryLayout.toggle(false);
 			this.reasonSecondaryIndefLayout.toggle(true);
-			DropdownUtil.selectOther(this.reasonSecondaryIndef);
+			DropdownUtils.selectOther(this.reasonSecondaryIndef);
 		}
 
 		// On jawiki, add autocomplete data to the custom reason combobox
@@ -4944,7 +4969,7 @@ class BlockField extends WatchUserField {
 		});
 
 		this.expiry.on('labelChange', () => {
-			const selected = DropdownUtil.getSelectedOptionValue(this.expiry);
+			const selected = DropdownUtils.getSelectedOptionValue(this.expiry);
 			if (selected) {
 				this.expiryOther.setValue('');
 			}
@@ -4956,7 +4981,7 @@ class BlockField extends WatchUserField {
 			value = clean(value);
 			value = mw.util.isInfinity(value) ? EXPIRY_INFINITE : value;
 			if (value) {
-				DropdownUtil.selectOther(this.expiry);
+				DropdownUtils.selectOther(this.expiry);
 			}
 			this.toggleReasonFields(value);
 			this.refreshHideUserAvailability(); // ipb_expiry_temp
@@ -5057,7 +5082,7 @@ class BlockField extends WatchUserField {
 
 		for (const dropdown of dropdowns) {
 			const menu = dropdown.getMenu();
-			const grouped = DropdownUtil.findGroupedOptions(menu, groupLabel);
+			const grouped = DropdownUtils.findGroupedOptions(menu, groupLabel);
 
 			// Always remove existing group if present
 			if (grouped) {
@@ -5077,7 +5102,7 @@ class BlockField extends WatchUserField {
 	}
 
 	getExpiry() {
-		const selected = DropdownUtil.getSelectedOptionValue(this.expiry);
+		const selected = DropdownUtils.getSelectedOptionValue(this.expiry);
 		if (selected) {
 			return selected;
 		} else {
@@ -5100,7 +5125,7 @@ class BlockField extends WatchUserField {
 		}
 
 		let selected = false;
-		for (const item of DropdownUtil.getOptions(this.expiry)) {
+		for (const item of DropdownUtils.getOptions(this.expiry)) {
 			if (item.getData() === expiry) {
 				this.expiry.getMenu().selectItem(item);
 				selected = true;
@@ -5110,7 +5135,7 @@ class BlockField extends WatchUserField {
 		if (selected) {
 			this.expiryOther.setValue('');
 		} else {
-			DropdownUtil.selectOther(this.expiry);
+			DropdownUtils.selectOther(this.expiry);
 			this.expiryOther.setValue(expiry);
 		}
 
@@ -5195,8 +5220,8 @@ class BlockField extends WatchUserField {
 		const sep = Messages.plain('colon-separator');
 
 		const main = [
-			DropdownUtil.getSelectedOptionValue(reasonPrimary),
-			DropdownUtil.getSelectedOptionValue(reasonSecondary),
+			DropdownUtils.getSelectedOptionValue(reasonPrimary),
+			DropdownUtils.getSelectedOptionValue(reasonSecondary),
 		].filter(Boolean).join(sep);
 
 		let other = clean(this.reasonCustom.getValue());
@@ -5238,8 +5263,8 @@ class BlockField extends WatchUserField {
 
 		const item1 = BlockField.findMatchingOption(dropdowns[0], currentReason, separator);
 		if (!item1) {
-			DropdownUtil.selectOther(dropdowns[0]);
-			DropdownUtil.selectOther(dropdowns[1]);
+			DropdownUtils.selectOther(dropdowns[0]);
+			DropdownUtils.selectOther(dropdowns[1]);
 			this.applyCustomReason(currentReason);
 			return this;
 		}
@@ -5247,7 +5272,7 @@ class BlockField extends WatchUserField {
 
 		const item2 = BlockField.findMatchingOption(dropdowns[1], currentReason, separator);
 		if (!item2) {
-			DropdownUtil.selectOther(dropdowns[1]);
+			DropdownUtils.selectOther(dropdowns[1]);
 		} else {
 			currentReason = BlockField.selectOptionAndTrimReason(dropdowns[1], item2, currentReason, separator);
 		}
@@ -5311,17 +5336,24 @@ class BlockField extends WatchUserField {
 	}
 
 	/**
+	 * Finds the dropdown option that the given reason starts with, to restore a selection from
+	 * a reason string.
+	 *
+	 * An option matches only if it's followed by the end of the text, the separator, or content
+	 * that needs no separator (see {@link needsColonSeparator}). If multiple options match, the
+	 * longest one is returned.
+	 *
 	 * @param {OO.ui.DropdownWidget} dropdown
-	 * @param {string} text
-	 * @param {string} separator
-	 * @returns {?OO.ui.MenuOptionWidget}
+	 * @param {string} text The reason, or what remains of it after removing an already matched option.
+	 * @param {string} separator The `colon-separator` message.
+	 * @returns {?OO.ui.MenuOptionWidget} `null` if no option matches. The "other" option never matches.
 	 * @private
 	 */
 	static findMatchingOption(dropdown, text, separator) {
 		let /** @type {?OO.ui.MenuOptionWidget} */ bestItem = null;
 		let maxLength = -1;
 
-		for (const option of DropdownUtil.getOptions(dropdown)) {
+		for (const option of DropdownUtils.getOptions(dropdown)) {
 			const data = /** @type {string} */ (option.getData());
 			if (data === '' || !text.startsWith(data)) {
 				continue;
@@ -5406,10 +5438,6 @@ class BlockField extends WatchUserField {
 			const delimiter = suffix && lead && !/\s$/.test(lead) ? ' ' : '';
 			this.reasonCustom.setValue(lead + delimiter + suffix);
 		}
-
-		if (VERBOSE) {
-			console.log(this.getReason());
-		}
 	}
 
 	/**
@@ -5430,7 +5458,7 @@ class BlockField extends WatchUserField {
 		}
 
 		const normalizedSuffix = Messages.stripWikilinks(mTrailingSuffix[0].replace(/^\((.*)\)$/, '$1'));
-		const matchFound = Object.values(DropdownUtil.globalActionGroupMap).some(({ regex }) => regex.test(normalizedSuffix));
+		const matchFound = Object.values(DropdownUtils.globalActionGroupMap).some(({ regex }) => regex.test(normalizedSuffix));
 		if (!matchFound) {
 			return null;
 		}
@@ -5555,29 +5583,11 @@ class BlockUser extends BlockField {
 
 	/**
 	 * @param {InstanceType<ReturnType<typeof AjaxBlockDialogFactory>>} dialog
-	 * @param {NonNullable<BlockTargetType>} presetType
+	 * @param {NonNullable<BlockTargetType>} targetType
 	 */
-	constructor(dialog, presetType) {
+	constructor(dialog, targetType) {
 		const onResize = () => dialog.updateSize();
 		super({ onResize, enableReasonSuffix: true });
-
-		/**
-		 * The value of {@link cbDeferredBlock} to restore when the checkbox is re-enabled.
-		 * See {@link refreshDeferredBlockAvailability}.
-		 *
-		 * @type {boolean}
-		 * @private
-		 */
-		this.retainedDeferred = false;
-		/**
-		 * Whether the last applied parameters requested a deferred block, but the option was
-		 * dropped because deferred blocks are unavailable to the user on this wiki.
-		 * See {@link setDeferred}.
-		 *
-		 * @type {boolean}
-		 * @private
-		 */
-		this.deferralDropped = false;
 
 		/**
 		 * @type {InstanceType<ReturnType<typeof AjaxBlockDialogFactory>>}
@@ -5590,7 +5600,7 @@ class BlockUser extends BlockField {
 		 * @readonly
 		 * @private
 		 */
-		this.presetType = presetType;
+		this.targetType = targetType;
 		/**
 		 * @type {TargetField}
 		 * @readonly
@@ -5618,6 +5628,23 @@ class BlockUser extends BlockField {
 			label: Messages.get('ajaxblock-config-label-presetreasons-name'),
 			align: 'left',
 		});
+		/**
+		 * The value of {@link cbDeferredBlock} to restore when the checkbox is re-enabled.
+		 * See {@link refreshDeferredBlockAvailability}.
+		 *
+		 * @type {boolean}
+		 * @private
+		 */
+		this.retainedDeferred = false;
+		/**
+		 * Whether the last applied parameters requested a deferred block, but the option was
+		 * dropped because deferred blocks are unavailable to the user on this wiki.
+		 * See {@link setDeferred}.
+		 *
+		 * @type {boolean}
+		 * @private
+		 */
+		this.deferralDropped = false;
 		/**
 		 * @type {OO.ui.CheckboxInputWidget}
 		 * @readonly
@@ -5670,17 +5697,27 @@ class BlockUser extends BlockField {
 			this.presetSelector.setLabel(Messages.get('ajaxblock-dialog-block-placeholder-preset'));
 			const preset = /** @type {BlockPreset} */ (option.getData());
 			ParamApplier.applyBlockParams(preset.getParams(), this, {
-				hooks: this.getParamApplierOptions(this.presetType),
+				hooks: this.getParamApplierOptions(this.targetType),
 			}).then(() => {
 				mw.notify(Messages.get('ajaxblock-notify-block-placeholder-preset', [preset.getName()]));
 			});
 		});
 	}
 
-	getPresetType() {
-		return this.presetType;
+	/**
+	 * Gets the type of targets that this field handles, which is fixed per instance.
+	 *
+	 * @returns {NonNullable<BlockTargetType>}
+	 */
+	getTargetType() {
+		return this.targetType;
 	}
 
+	/**
+	 * Gets the field that displays the block target and manages the block selector.
+	 *
+	 * @returns {TargetField}
+	 */
 	getTargetField() {
 		return this.targetField;
 	}
@@ -5752,8 +5789,13 @@ class BlockUser extends BlockField {
 	}
 
 	/**
+	 * Sets the block target and adjusts the visibility of the options and presets for it.
+	 *
+	 * Options unavailable for the target or to the user are deselected as well as hidden.
+	 * The values of the other fields are carried over from the previous target.
+	 *
 	 * @param {BlockTarget} target
-	 * @returns {TargetHandler}
+	 * @returns {TargetHandler} What the dialog needs to do for the target.
 	 */
 	initTarget(target) {
 		const handler = this.targetField.init(target, this.dialog.getCurrentBlockLookup());
@@ -5791,7 +5833,7 @@ class BlockUser extends BlockField {
 
 		// Adjust the visibility of preset options
 		let applicablePresetExists = false;
-		for (const option of DropdownUtil.getOptions(this.presetSelector)) {
+		for (const option of DropdownUtils.getOptions(this.presetSelector)) {
 			const preset = /** @type {BlockPreset} */ (option.getData());
 			const isApplicable = preset.supportsTarget(target);
 			option.toggle(isApplicable);
@@ -5837,14 +5879,14 @@ class BlockUser extends BlockField {
 			? [targetBlock]
 			: (params.user && this.dialog.getCurrentBlockLookup().getBlocksByUsername(params.user)) || [];
 		return blocks.some((block) => {
-			const current = ParamApplier.createBlockParamsFromApiResponse(block, this.presetType);
+			const current = ParamApplier.createBlockParamsFromApiResponse(block, this.targetType);
 			return !ParamApplier.blockParamsDiffer(params, current) &&
 				!ParamApplier.restrictionsDiffer(params.actionrestrictions, current.actionrestrictions);
 		});
 	}
 
 	/**
-	 * Builds parameters to the unblock API.
+	 * Builds parameters to the block API.
 	 *
 	 * @param {BlockLink} data
 	 * @param {WarningContext} context
@@ -6020,7 +6062,7 @@ class BlockUser extends BlockField {
 				this.dialog.overlay.toggle(true);
 			},
 			onAfterPromise: () => {
-				// Unlock the pending again when all promises resolve
+				// Remove the pending animation and unlock the dialog when all promises resolve
 				this.dialog.popPending();
 				this.dialog.overlay.toggle(false);
 			},
@@ -6057,13 +6099,20 @@ class UnblockUser extends UnblockField {
 		this.targetField = new TargetField(this, this.mainFieldset);
 	}
 
+	/**
+	 * Gets the field that displays the block target and manages the block selector.
+	 *
+	 * @returns {TargetField}
+	 */
 	getTargetField() {
 		return this.targetField;
 	}
 
 	/**
+	 * Sets the unblock target and adjusts the visibility of the options for it.
+	 *
 	 * @param {BlockTarget} target
-	 * @returns {TargetHandler}
+	 * @returns {TargetHandler} What the dialog needs to do for the target.
 	 */
 	initTarget(target) {
 		const handler = this.targetField.init(target, this.dialog.getCurrentBlockLookup());
@@ -6120,7 +6169,7 @@ class TargetField {
 
 	/**
 	 * @param {BlockUser | UnblockUser} parent
-	 * @param {OO.ui.FieldsetLayout} prependTo
+	 * @param {OO.ui.FieldsetLayout} prependTo The fieldset to insert this field at the top of.
 	 */
 	constructor(parent, prependTo) {
 		/**
@@ -6150,10 +6199,18 @@ class TargetField {
 		 */
 		this.$auxLabel = $('<span>');
 		/**
-		 * @type {[?number, ?string]}
+		 * The block ID and username that identify the current target.
+		 *
+		 * * `id` - `null` if there is no block to process, or if the block has to be chosen
+		 *   in the block selector.
+		 * * `username` - `null` if the target is an autoblock.
+		 *
+		 * Both are `null` if no target is set.
+		 *
+		 * @type {[id: ?number, username: ?string]}
 		 * @private
 		 */
-		this.current = [null, null];
+		this.currentIdentifiers = [null, null];
 		/**
 		 * @type {boolean}
 		 * @private
@@ -6224,7 +6281,7 @@ class TargetField {
 	 * @returns {?number}
 	 */
 	getCurrentId() {
-		return this.current[0];
+		return this.currentIdentifiers[0];
 	}
 
 	/**
@@ -6233,7 +6290,7 @@ class TargetField {
 	 * @returns {?string}
 	 */
 	getCurrentUsername() {
-		return this.current[1];
+		return this.currentIdentifiers[1];
 	}
 
 	/**
@@ -6242,7 +6299,7 @@ class TargetField {
 	 * @returns {this}
 	 */
 	reset() {
-		this.current = [null, null];
+		this.currentIdentifiers = [null, null];
 		this.oneClickAllowed = true;
 		this.addBlockAllowed = false;
 		this.clearMessages();
@@ -6299,17 +6356,17 @@ class TargetField {
 				if (username && blocks && blocks.length > 1) {
 					// Other blocks also exist
 					this.initInternal(null, username, false, true);
-					return { type: 'log', log: () => BlockLog.generate(username, blockLookup, { radio: true, blockUser }) };
+					return { log: () => BlockLog.generate(username, blockLookup, { radio: true, blockUser }) };
 				} else if (block.user) {
 					// Unambiguous block
 					this.initInternal(id, block.user, true, true);
-					return { type: 'log', log: () => BlockLog.generate(/** @type {string} */ (block.user), blockLookup, { blockUser }) };
+					return { log: () => BlockLog.generate(/** @type {string} */ (block.user), blockLookup, { blockUser }) };
 				} else {
 					// Autoblock
 					if (blockUser) {
 						// Cannot reblock
 						this.initInternal(null, null, false, false);
-						return { type: 'message', message: () => Messages.get('apierror-modify-autoblock') };
+						return { message: Messages.get('apierror-modify-autoblock') };
 					} else {
 						this.initInternal(id, null, true, false);
 					}
@@ -6325,7 +6382,7 @@ class TargetField {
 				if (Array.isArray(blocks)) {
 					// If other active blocks exist, allow the user to choose which one to update
 					this.initInternal(null, username, false, true);
-					return { type: 'log', log: () => BlockLog.generate(username, blockLookup, { radio: true, blockUser }) };
+					return { log: () => BlockLog.generate(username, blockLookup, { radio: true, blockUser }) };
 				} else {
 					// No other active blocks
 					if (blockUser) {
@@ -6334,15 +6391,15 @@ class TargetField {
 					} else {
 						// Cannot be unblocked
 						this.initInternal(null, username, false, false);
-						return { type: 'message', message: () => Messages.get('ajaxblock-notify-error-cannotunblock', [username]) };
+						return { message: Messages.get('ajaxblock-notify-error-cannotunblock', [username]) };
 					}
 				}
 			} else {
 				// ID no longer active, no username: unprocessable
 				this.initInternal(null, null, false, false);
-				return { type: 'message', message: () => Messages.get('ajaxblock-notify-error-idinactivenousername', [id]) };
+				return { message: Messages.get('ajaxblock-notify-error-idinactivenousername', [id]) };
 			}
-			return { type: 'none' };
+			return {};
 		}
 
 		if (username !== null) {
@@ -6350,11 +6407,11 @@ class TargetField {
 				if (blocks.length > 1) {
 					// Multiple active blocks
 					this.initInternal(null, username, false, true);
-					return { type: 'log', log: () => BlockLog.generate(username, blockLookup, { radio: true, blockUser }) };
+					return { log: () => BlockLog.generate(username, blockLookup, { radio: true, blockUser }) };
 				} else {
 					// Single active block
 					this.initInternal(blocks[0].id, username, true, true);
-					return { type: 'log', log: () => BlockLog.generate(username, blockLookup, { blockUser }) };
+					return { log: () => BlockLog.generate(username, blockLookup, { blockUser }) };
 				}
 			} else {
 				// No active blocks
@@ -6362,10 +6419,10 @@ class TargetField {
 					this.initInternal(null, username, true, false);
 				} else {
 					this.initInternal(null, username, false, false);
-					return { type: 'message', message: () => Messages.get('ajaxblock-notify-error-cannotunblock', [username]) };
+					return { message: Messages.get('ajaxblock-notify-error-cannotunblock', [username]) };
 				}
 			}
-			return { type: 'none' };
+			return {};
 		}
 
 		this.initInternal(null, null, false, false);
@@ -6410,7 +6467,7 @@ class TargetField {
 			this.$auxLabel.empty();
 		}
 
-		this.current = [id, username];
+		this.currentIdentifiers = [id, username];
 		this.oneClickAllowed = oneClick;
 		this.addBlockAllowed = addBlock && this.parent instanceof BlockUser && wgEnableMultiBlocks;
 
@@ -6508,7 +6565,7 @@ class BlockLog {
 
 		return $.when(
 			blockLookup.refreshDataByUsername(username),
-			this.getEntries(username, earliestTimestamp)
+			BlockLog.getEntries(username, earliestTimestamp)
 		).then((blocks, logevents) => {
 			if (blocks === null) {
 				return null;
@@ -6519,7 +6576,7 @@ class BlockLog {
 				blockIdMap.set(block.id, block);
 			}
 
-			const logMap = this.getLogMap(username, blockIdMap, logevents);
+			const logMap = BlockLog.getLogMap(username, blockIdMap, logevents);
 			/**
 			 * @param {number} id
 			 * @param {ApiResponseQueryListBlocks} block
@@ -6527,7 +6584,7 @@ class BlockLog {
 			 */
 			const getLabel = (id, block) => {
 				const logData = logMap.get(id);
-				const $label = $('<span>').append(this.getLogLine(logData, id));
+				const $label = $('<span>').append(BlockLog.getLogLine(logData, id));
 				if (blockUser) {
 					const { wrapper } = ParamApplier.generateBlockInfoApplier(blockUser, block);
 					$label.append(' ', wrapper);
@@ -6834,7 +6891,7 @@ class BlockLog {
 			Messages.wikilink(`User:${target}`, target),
 			target,
 			duration,
-			this.formatFlags(flags),
+			BlockLog.formatFlags(flags),
 		];
 
 		// Adapted from BlockLogFormatter::getMessageKey
@@ -6845,7 +6902,7 @@ class BlockLog {
 			if (restrictions) {
 				key = `logentry-partial${type}-${subtype}`;
 				parameters.push(
-					Messages.listToText(this.formatRestrictions(restrictions))
+					Messages.listToText(BlockLog.formatRestrictions(restrictions))
 				);
 			} else {
 				key = `logentry-non-editing-${type}-${subtype}`;
@@ -6869,7 +6926,7 @@ class BlockLog {
 	}
 
 	/**
-	 * Converts block flags to a human-readble string.
+	 * Converts block flags to a human-readable string.
 	 *
 	 * @param {BlockFlags[]} flags
 	 * @returns {string}
@@ -6891,7 +6948,7 @@ class BlockLog {
 	}
 
 	/**
-	 * Converts partial block restrictions to human-readble strings.
+	 * Converts partial block restrictions to human-readable strings.
 	 *
 	 * @param {ApiResponseQueryListLogeventsParamsRestrictions} restrictions
 	 * @returns {string[]}
@@ -6900,6 +6957,7 @@ class BlockLog {
 	static formatRestrictions(restrictions) {
 		/** @type {string[]} */
 		const $7 = [];
+		// The order follows BlockLogFormatter in MediaWiki core, which differs from that of the API
 		const { pages, namespaces, actions, createpagenamespaces } = restrictions;
 		if (pages && pages.length) {
 			const num = String(pages.length);
@@ -6909,7 +6967,7 @@ class BlockLog {
 		}
 		if (namespaces && namespaces.length) {
 			const num = String(namespaces.length);
-			const list = this.formatNamespaces(namespaces);
+			const list = BlockLog.formatNamespaces(namespaces);
 			const msg = Messages.get('logentry-partialblock-block-ns', [num, Messages.listToText(list)]);
 			$7.push(msg);
 		}
@@ -6929,7 +6987,7 @@ class BlockLog {
 		// can be outdated right after a MediaWiki upgrade, in which case Messages.get() would throw
 		if (supportedBlockParams.createpagenamespacerestrictions && createpagenamespaces && createpagenamespaces.length) {
 			const num = String(createpagenamespaces.length);
-			const list = this.formatNamespaces(createpagenamespaces);
+			const list = BlockLog.formatNamespaces(createpagenamespaces);
 			const msg = Messages.get('logentry-partialblock-block-createpage-ns', [num, Messages.listToText(list)]);
 			$7.push(msg);
 		}
@@ -6952,27 +7010,38 @@ class BlockLog {
 	// ---- Copy end ----
 }
 
+/**
+ * Converts block and unblock settings from various sources (links, existing blocks, and presets)
+ * to a common format, applies them to input fields, and compares them with submitted parameters.
+ */
 class ParamApplier {
 
 	/**
+	 * Checks whether a URL query parameter is supported as a predefined block parameter.
+	 *
 	 * @param {string} paramKey
 	 * @returns {boolean}
 	 * @private
 	 */
 	static isBlockSearchParamSupported(paramKey) {
-		return this.supportedSearchParams.block.has(paramKey);
+		return ParamApplier.SUPPORTED_SEARCH_PARAMS.block.has(paramKey);
 	}
 
 	/**
+	 * Checks whether a URL query parameter is supported as a predefined unblock parameter.
+	 *
 	 * @param {string} paramKey
 	 * @returns {boolean}
 	 * @private
 	 */
 	static isUnblockSearchParamSupported(paramKey) {
-		return this.supportedSearchParams.unblock.has(paramKey);
+		return ParamApplier.SUPPORTED_SEARCH_PARAMS.unblock.has(paramKey);
 	}
 
 	/**
+	 * Adds a message to the active field of the dialog, with a button to apply the parameters
+	 * predefined by the link. Does nothing if the link has no predefined parameters.
+	 *
 	 * @param {InstanceType<ReturnType<AjaxBlockDialogFactory>>} dialog
 	 * @param {BlockLink} data
 	 * @returns {void}
@@ -6982,7 +7051,7 @@ class ParamApplier {
 		if (!params) {
 			return;
 		}
-		const { wrapper, applier } = this.generateApplierLink('short');
+		const { wrapper, applier } = ParamApplier.generateApplierLink('short');
 		const field = dialog.getActiveField();
 
 		applier.addEventListener('click', (e) => {
@@ -6992,11 +7061,11 @@ class ParamApplier {
 				console.log(params);
 			}
 			if (field instanceof BlockUser && 'expiry' in params) {
-				this.applyBlockParams(params, field, {
-					hooks: field.getParamApplierOptions(field.getPresetType()),
+				ParamApplier.applyBlockParams(params, field, {
+					hooks: field.getParamApplierOptions(field.getTargetType()),
 				});
 			} else if (field instanceof UnblockUser && !('expiry' in params)) {
-				this.applyUnblockParams(params, field);
+				ParamApplier.applyUnblockParams(params, field);
 			} else {
 				throw new Error('Logic exception');
 			}
@@ -7018,19 +7087,21 @@ class ParamApplier {
 	}
 
 	/**
+	 * Creates a button that applies the settings of an existing block to the given field.
+	 *
 	 * @param {BlockUser} blockUser
 	 * @param {ApiResponseQueryListBlocks} block
 	 * @returns {ReturnType<typeof ParamApplier.generateApplierLink>}
 	 */
 	static generateBlockInfoApplier(blockUser, block) {
-		const params = this.createBlockParamsFromApiResponse(block, blockUser.getPresetType());
-		const link = this.generateApplierLink('long');
+		const params = ParamApplier.createBlockParamsFromApiResponse(block, blockUser.getTargetType());
+		const link = ParamApplier.generateApplierLink('long');
 
 		link.applier.addEventListener('click', (e) => {
 			e.preventDefault();
 			e.stopPropagation();
-			this.applyBlockParams(params, blockUser, {
-				hooks: blockUser.getParamApplierOptions(blockUser.getPresetType()),
+			ParamApplier.applyBlockParams(params, blockUser, {
+				hooks: blockUser.getParamApplierOptions(blockUser.getTargetType()),
 			});
 		});
 
@@ -7038,6 +7109,10 @@ class ParamApplier {
 	}
 
 	/**
+	 * Creates a button to apply parameters, wrapped in parentheses.
+	 *
+	 * This only creates the elements. The caller must add a click handler to `applier`.
+	 *
 	 * @param {'short' | 'long'} type
 	 * @returns {{ wrapper: HTMLElement; applier: HTMLAnchorElement; }}
 	 * @private
@@ -7062,6 +7137,11 @@ class ParamApplier {
 	}
 
 	/**
+	 * Creates block parameters from the query parameters of a block link.
+	 *
+	 * If at least one supported parameter is present, the others are treated as empty or disabled.
+	 * Values of partial block restrictions aren't validated here, but in {@link applyBlockParams}.
+	 *
 	 * @param {URLSearchParams} params
 	 * @param {BlockTarget} target
 	 * @returns {?ParamApplierBlockParams}
@@ -7069,7 +7149,7 @@ class ParamApplier {
 	static createBlockParamsFromSearchParams(params, target) {
 		const map = /** @type {Map<string, string>} */ (new Map());
 		for (const [key, value] of params.entries()) {
-			if (this.isBlockSearchParamSupported(key)) {
+			if (ParamApplier.isBlockSearchParamSupported(key)) {
 				map.set(key, clean(value));
 			}
 		}
@@ -7082,7 +7162,7 @@ class ParamApplier {
 		 * @param {string} paramKey
 		 * @returns {string[]}
 		 */
-		const getRetrictionArray = (paramKey) => {
+		const getRestrictionArray = (paramKey) => {
 			let val = params.get(paramKey);
 			if (!val || !isPartial) {
 				return [];
@@ -7109,9 +7189,9 @@ class ParamApplier {
 			deferred: toPHPBool(params.get('wpDeferred')), // Permissions are checked in BlockUser.setDeferred()
 			nousertalk: toPHPBool(params.get('wpDisableUTEdit')),
 			partial: isPartial,
-			pagerestrictions: getRetrictionArray('wpPageRestrictions'),
-			namespacerestrictions: getRetrictionArray('wpNamespaceRestrictions'),
-			createpagenamespacerestrictions: getRetrictionArray('wpCreatePageNamespaceRestrictions'),
+			pagerestrictions: getRestrictionArray('wpPageRestrictions'),
+			namespacerestrictions: getRestrictionArray('wpNamespaceRestrictions'),
+			createpagenamespacerestrictions: getRestrictionArray('wpCreatePageNamespaceRestrictions'),
 			actionrestrictions: [],
 			watchuser: toPHPBool(params.get('wpWatch')),
 			watchlistexpiry: null,
@@ -7119,13 +7199,15 @@ class ParamApplier {
 	}
 
 	/**
+	 * Creates unblock parameters from the query parameters of an unblock link.
+	 *
 	 * @param {URLSearchParams} params
 	 * @returns {?ParamApplierUnblockParams}
 	 */
-	static createUnbBlockParamsFromSearchParams(params) {
+	static createUnblockParamsFromSearchParams(params) {
 		const map = /** @type {Map<string, string>} */ (new Map());
 		for (const [key, value] of params.entries()) {
-			if (this.isUnblockSearchParamSupported(key)) {
+			if (ParamApplier.isUnblockSearchParamSupported(key)) {
 				map.set(key, clean(value));
 			}
 		}
@@ -7141,6 +7223,10 @@ class ParamApplier {
 	}
 
 	/**
+	 * Creates block parameters from the settings of an existing block.
+	 *
+	 * This is also used to convert presets in the legacy config, which have a similar format.
+	 *
 	 * @param {Omit<ApiResponseQueryListBlocks, 'id' | 'by' | 'timestamp'> & Partial<AjaxBlockLegacyConfigWatchOptions>} block
 	 * @param {NonNullable<BlockTargetType>} targetType
 	 * @returns {ParamApplierBlockParams}
@@ -7169,13 +7255,24 @@ class ParamApplier {
 	}
 
 	/**
-	 * @param {ParamApplierBlockParams} params
-	 * @param {BlockField} blockField
+	 * Applies block parameters to the given field.
+	 *
+	 * Invalid page and namespace restrictions are filtered out, and the user is notified of them.
+	 * This is asynchronous if there are page restrictions, since the existence of the pages is
+	 * checked via the API.
+	 *
+	 * @param {DeepReadonly<ParamApplierBlockParams>} params The parameters to apply.
+	 * @param {BlockField} blockField The field to apply the parameters to.
 	 * @param {object} [options]
 	 * @param {BlockParamApplierHookOptions} [options.hooks]
+	 * Callbacks for UI updates, and the target type to adjust the parameters for.
 	 * @param {BlockParamApplierContextOptions} [options.context]
-	 * @param {mw.notification.NotificationOptions} [options.notification] Default: `{ type: 'warn', autoHideSeconds: 'long' }`
-	 * @returns {JQuery.Promise<void>} This method never rejects.
+	 * The source of the parameters, to be shown in the notification of invalid restrictions.
+	 * @param {mw.notification.NotificationOptions} [options.notification]
+	 * Options for the notification of invalid restrictions, merged into the default:
+	 * `{ type: 'warn', autoHideSeconds: 'long' }`
+	 * @returns {JQuery.Promise<void>} A promise that resolves when all the parameters have been
+	 * applied. It never rejects: if the page check fails, the user is notified of the error instead.
 	 */
 	static applyBlockParams(params, blockField, options = {}) {
 		const noop = () => {};
@@ -7199,21 +7296,21 @@ class ParamApplier {
 				setter: blockField.setReason.bind(blockField),
 			},
 			hardblock: {
-				getter: (v) => this.translateBoolForTarget(v, 'hardblock', targetType),
+				getter: (v) => ParamApplier.translateBoolForTarget(v, 'hardblock', targetType),
 				setter: blockField.cbHardblock.setSelected.bind(blockField.cbHardblock),
 			},
 			nocreate: {
 				setter: blockField.cbCreateAccount.setSelected.bind(blockField.cbCreateAccount),
 			},
 			autoblock: {
-				getter: (v) => this.translateBoolForTarget(v, 'autoblock', targetType),
+				getter: (v) => ParamApplier.translateBoolForTarget(v, 'autoblock', targetType),
 				setter: blockField.cbAutoblock.setSelected.bind(blockField.cbAutoblock),
 			},
 			noemail: {
 				setter: blockField.cbSendEmail.setSelected.bind(blockField.cbSendEmail),
 			},
 			hidden: {
-				getter: (v) => this.translateBoolForTarget(v, 'hidden', targetType),
+				getter: (v) => ParamApplier.translateBoolForTarget(v, 'hidden', targetType),
 				setter: blockField.cbHideUser.setSelected.bind(blockField.cbHideUser),
 			},
 			deferred: {
@@ -7307,11 +7404,11 @@ class ParamApplier {
 				},
 			},
 			namespacerestrictions: {
-				getter: (v) => this.filterNamespaceRestrictions(v, 'namespaces', invalidRestrictions),
+				getter: (v) => ParamApplier.filterNamespaceRestrictions(v, 'namespaces', invalidRestrictions),
 				setter: blockField.partialBlockNamespaces.setValue.bind(blockField.partialBlockNamespaces),
 			},
 			createpagenamespacerestrictions: {
-				getter: (v) => this.filterNamespaceRestrictions(v, 'createpagenamespaces', invalidRestrictions),
+				getter: (v) => ParamApplier.filterNamespaceRestrictions(v, 'createpagenamespaces', invalidRestrictions),
 				setter: blockField.partialBlockCreatePageNamespaces.setValue.bind(blockField.partialBlockCreatePageNamespaces),
 			},
 			actionrestrictions: {
@@ -7388,18 +7485,23 @@ class ParamApplier {
 				onAfterPromise();
 			}).then(() => {
 				if (!$.isEmptyObject(invalidRestrictions)) {
-					this.notifyInvalidRestrictions(invalidRestrictions, context, notification);
+					ParamApplier.notifyInvalidRestrictions(invalidRestrictions, context, notification);
 				}
 			});
 		}
 
 		if (!$.isEmptyObject(invalidRestrictions)) {
-			this.notifyInvalidRestrictions(invalidRestrictions, context, notification);
+			ParamApplier.notifyInvalidRestrictions(invalidRestrictions, context, notification);
 		}
 		return $.Deferred().resolve().promise();
 	}
 
 	/**
+	 * Converts the value of an option to `false` if it can't be used for the given target type.
+	 * `hidden` also requires the user to have the permission to hide users.
+	 *
+	 * If the target type isn't specified, the value is returned as is.
+	 *
 	 * @param {boolean} value
 	 * @param {'hardblock' | 'autoblock' | 'hidden'} paramKey
 	 * @param {NonNullable<BlockTargetType>} [targetType]
@@ -7420,6 +7522,8 @@ class ParamApplier {
 	}
 
 	/**
+	 * Applies unblock parameters to the given field.
+	 *
 	 * @param {ParamApplierUnblockParams} params
 	 * @param {UnblockField} unblockField
 	 * @returns {void}
@@ -7433,9 +7537,12 @@ class ParamApplier {
 	}
 
 	/**
+	 * Notifies the user of the partial block restrictions filtered out by {@link applyBlockParams}.
+	 *
 	 * @param {BlockParamApplierInvalidRestrictionMap} invalidValues
 	 * @param {BlockParamApplierContextOptions} contextOptions
-	 * @param {mw.notification.NotificationOptions} [notifOptions] Default: `{ type: 'warn', autoHideSeconds: 'long' }`
+	 * @param {mw.notification.NotificationOptions} [notifOptions]
+	 * Options merged into the default: `{ type: 'warn', autoHideSeconds: 'long' }`
 	 * @returns {void}
 	 * @private
 	 */
@@ -7521,7 +7628,7 @@ class ParamApplier {
 			const /** @type {Set<string>} */ invalidValues = new Set();
 			for (let ns of namespaces) {
 				ns = ns.trim();
-				if (/^\d+$/.test(ns) && this.isValidNamespaceRestrictionValue(+ns)) {
+				if (/^\d+$/.test(ns) && ParamApplier.isValidNamespaceRestrictionValue(+ns)) {
 					values.add(ns); // Namespace IDs are stored as strings
 				} else {
 					invalidValues.add(ns);
@@ -7536,15 +7643,22 @@ class ParamApplier {
 	}
 
 	/**
+	 * Checks whether a namespace exists on this wiki and can be used for partial block restrictions.
+	 *
 	 * @param {number} namespace
 	 * @returns {boolean}
 	 * @private
 	 */
 	static isValidNamespaceRestrictionValue(namespace) {
-		return this.validNamespaceRestrictionValues.has(namespace);
+		return ParamApplier.VALID_NAMESPACE_IDS.has(namespace);
 	}
 
 	/**
+	 * Checks whether block parameters differ from predefined ones or the settings of an existing block.
+	 *
+	 * `actionrestrictions` and options that are irrelevant to the target or unavailable to the user
+	 * aren't compared.
+	 *
 	 * @param {BlockParams} params
 	 * @param {BlockLink['params']} predefinedParams
 	 * @returns {boolean}
@@ -7556,13 +7670,14 @@ class ParamApplier {
 			console.error('Encountered unblock parameters for action="block"', predefinedParams);
 			return false;
 		}
+		// An empty expiry means that the link doesn't specify it
 		const predefinedExpiry = mw.util.isInfinity(predefinedParams.expiry)
 			? EXPIRY_INFINITE
 			: predefinedParams.expiry;
 
 		// `actionrestrictions` is intentionally not compared. Special:Block has no URL parameter for it,
 		// so the predefined value is always empty and doesn't represent what the link specifies.
-		return params.expiry !== predefinedExpiry ||
+		return (predefinedExpiry !== '' && params.expiry !== predefinedExpiry) ||
 			params.reason !== predefinedParams.reason ||
 			params.nocreate !== predefinedParams.nocreate ||
 			params.noemail !== predefinedParams.noemail ||
@@ -7573,12 +7688,14 @@ class ParamApplier {
 			(params.deferred !== undefined && params.deferred !== predefinedParams.deferred) ||
 			(predefinedParams.watchuser !== null && !!params.watchuser !== predefinedParams.watchuser) ||
 			params.partial !== predefinedParams.partial ||
-			this.restrictionsDiffer(params.pagerestrictions, predefinedParams.pagerestrictions) ||
-			this.restrictionsDiffer(params.namespacerestrictions, predefinedParams.namespacerestrictions) ||
-			this.restrictionsDiffer(params.createpagenamespacerestrictions, predefinedParams.createpagenamespacerestrictions);
+			ParamApplier.restrictionsDiffer(params.pagerestrictions, predefinedParams.pagerestrictions) ||
+			ParamApplier.restrictionsDiffer(params.namespacerestrictions, predefinedParams.namespacerestrictions) ||
+			ParamApplier.restrictionsDiffer(params.createpagenamespacerestrictions, predefinedParams.createpagenamespacerestrictions);
 	}
 
 	/**
+	 * Checks whether unblock parameters differ from predefined ones.
+	 *
 	 * @param {UnblockParams} params
 	 * @param {BlockLink['params']} predefinedParams
 	 * @returns {boolean}
@@ -7595,6 +7712,8 @@ class ParamApplier {
 	}
 
 	/**
+	 * Checks whether two lists of partial block restrictions differ, regardless of their order.
+	 *
 	 * @param {string[] | undefined} paramValues
 	 * @param {string[] | number[]} predefined
 	 * @returns {boolean}
@@ -7611,7 +7730,12 @@ class ParamApplier {
 		return !predefined.every((v) => paramValueSet.has(v));
 	}
 }
-ParamApplier.supportedSearchParams = {
+/**
+ * URL query parameters supported as predefined block and unblock parameters.
+ *
+ * @type {{ readonly block: ReadonlySet<string>; readonly unblock: ReadonlySet<string>; }}
+ */
+ParamApplier.SUPPORTED_SEARCH_PARAMS = {
 	block: new Set([
 		'wpExpiry',
 		'wpReason',
@@ -7636,7 +7760,13 @@ ParamApplier.supportedSearchParams = {
 		'wpWatch',
 	]),
 };
-ParamApplier.validNamespaceRestrictionValues = new Set(
+/**
+ * IDs of the namespaces that can be used for partial block restrictions, which are all
+ * the namespaces on this wiki except virtual ones (i.e., those with a negative ID).
+ *
+ * @type {ReadonlySet<number>}
+ */
+ParamApplier.VALID_NAMESPACE_IDS = new Set(
 	Object.keys(wgFormattedNamespaces).reduce((acc, ns) => {
 		const num = Number(ns);
 		if (num >= 0) {
@@ -7689,13 +7819,13 @@ class BlockPreset {
 		 */
 		this.name = name;
 		/**
-		 * @type {Set<NonNullable<BlockTargetType>>}
+		 * @type {ReadonlySet<NonNullable<BlockTargetType>>}
 		 * @readonly
 		 * @private
 		 */
 		this.targets = new Set(targets);
 		/**
-		 * @type {ParamApplierBlockParams}
+		 * @type {DeepReadonly<ParamApplierBlockParams>}
 		 * @readonly
 		 * @private
 		 */
@@ -7707,12 +7837,12 @@ class BlockPreset {
 	 * @returns {BlockPreset}
 	 */
 	static newFromPartialJSON(json) {
-		const baseJSON = this.isDefaultName(json.name)
-			? this.default[json.name]
-			: this.baseJSON;
+		const baseParams = BlockPreset.isDefaultName(json.name)
+			? BlockPreset.DEFAULT_PARAMS[json.name]
+			: BlockPreset.BASE_PARAMS;
 
-		/** @type {ParamApplierBlockParams} */
-		const params = $.extend(true, {}, baseJSON, json.params);
+		/** @type {DeepReadonly<ParamApplierBlockParams>} */
+		const params = $.extend(true, {}, baseParams, json.params);
 
 		return new BlockPreset(json.name, json.targets, params);
 	}
@@ -7738,14 +7868,17 @@ class BlockPreset {
 	}
 
 	/**
-	 * **NOTE**: `params` is not a deep copy.
+	 * Converts this preset to a plain object.
+	 *
+	 * **NOTE**: `params` is not a copy. Copy it if it needs to be modified.
+	 *
 	 * @returns {BlockPresetJson}
 	 */
 	toJSON() {
 		return {
 			name: this.name,
 			targets: Array.from(this.targets),
-			params: $.extend(true, {}, this.params),
+			params: this.params,
 		};
 	}
 
@@ -7772,8 +7905,8 @@ class BlockPreset {
 
 	static getDefaultAsMap() {
 		const /** @type {Map<string, BlockPreset>} */ map = new Map();
-		for (const [preset, params] of typedEntries(this.default)) {
-			map.set(preset, new BlockPreset(preset, [preset], $.extend(true, {}, params)));
+		for (const [preset, params] of typedEntries(BlockPreset.DEFAULT_PARAMS)) {
+			map.set(preset, new BlockPreset(preset, [preset], params));
 		}
 		return map;
 	}
@@ -7799,7 +7932,7 @@ class BlockPreset {
 	 * @returns {name is NonNullable<BlockTargetType>}
 	 */
 	static isDefaultName(name) {
-		return name in this.default;
+		return Object.prototype.hasOwnProperty.call(BlockPreset.DEFAULT_PARAMS, name);
 	}
 
 	/**
@@ -7807,8 +7940,8 @@ class BlockPreset {
 	 * default configuration.
 	 *
 	 * @param {string} name Preset name.
-	 * @param {ParamApplierBlockParams} fullParams Complete parameter set.
-	 * @returns {Partial<ParamApplierBlockParams>} Parameter object containing only values
+	 * @param {DeepReadonly<ParamApplierBlockParams>} fullParams Complete parameter set.
+	 * @returns {DeepReadonly<Partial<ParamApplierBlockParams>>} Parameter object containing only values
 	 *   that differ from the preset defaults.
 	 */
 	static compactParams(name, fullParams) {
@@ -7836,13 +7969,12 @@ class BlockPreset {
 	static isDefaultValue(key, value, presetName) {
 		let defaultValue;
 		if (BlockPreset.isDefaultName(presetName)) {
-			defaultValue = BlockPreset.default[presetName][key];
+			defaultValue = BlockPreset.DEFAULT_PARAMS[presetName][key];
 		} else {
-			defaultValue = BlockPreset.baseJSON[key];
+			defaultValue = BlockPreset.BASE_PARAMS[key];
 		}
 
 		if (Array.isArray(defaultValue)) {
-			// @ts-expect-error `defaultValue` is inferred as `string[] | number[]`
 			return arraysEqual(value, defaultValue);
 		} else {
 			return value === defaultValue;
@@ -7850,9 +7982,14 @@ class BlockPreset {
 	}
 }
 /**
- * @type {Record<NonNullable<BlockTargetType>, ParamApplierBlockParams>}
+ * Parameters of the default presets, keyed by preset name (= target type).
+ *
+ * **NOTE**: Only the differences from these are saved in the config, so changing a value here
+ * also changes the presets that users have already saved.
+ *
+ * @type {DeepReadonly<Record<NonNullable<BlockTargetType>, ParamApplierBlockParams>>}
  */
-BlockPreset.default = {
+BlockPreset.DEFAULT_PARAMS = {
 	named: {
 		expiry: EXPIRY_INFINITE,
 		reason: '',
@@ -7909,9 +8046,12 @@ BlockPreset.default = {
 	},
 };
 /**
- * @type {ParamApplierBlockParams}
+ * Base parameters of user-defined presets, used for the values not saved in the config.
+ * The note for {@link BlockPreset.DEFAULT_PARAMS} also applies here.
+ *
+ * @type {DeepReadonly<ParamApplierBlockParams>}
  */
-BlockPreset.baseJSON = {
+BlockPreset.BASE_PARAMS = {
 	expiry: EXPIRY_INFINITE,
 	reason: '',
 	hardblock: false,
@@ -7931,6 +8071,9 @@ BlockPreset.baseJSON = {
 };
 
 /**
+ * Reads the saved config from user options, and holds it merged with the defaults and any
+ * legacy config.
+ *
  * @requires mediawiki.user This class must not depend on any other modules
  */
 class AjaxBlockConfigStore {
@@ -7945,18 +8088,18 @@ class AjaxBlockConfigStore {
 	 * @template {keyof AjaxBlockConfigSchema[Domain]} Key
 	 * @param {Domain} domain
 	 * @param {Key} key
-	 * @returns {typeof AjaxBlockConfigStore.optionKeys.current[Domain][Key]}
+	 * @returns {typeof AjaxBlockConfigStore.OPTION_KEYS.current[Domain][Key]}
 	 */
 	static getOptionKey(domain, key) {
-		return this.optionKeys.current[domain][key];
+		return AjaxBlockConfigStore.OPTION_KEYS.current[domain][key];
 	}
 
 	/**
-	 * @param {keyof typeof AjaxBlockConfigStore.optionKeys.legacy} domain
+	 * @param {AjaxBlockConfigDomains} domain
 	 * @returns {string}
 	 */
 	static getLegacyOptionKey(domain) {
-		return this.optionKeys.legacy[domain];
+		return AjaxBlockConfigStore.OPTION_KEYS.legacy[domain];
 	}
 
 	/**
@@ -7966,6 +8109,8 @@ class AjaxBlockConfigStore {
 	 * such a strict type check.
 	 */
 	/**
+	 * Gets the parsed value of a config option, or `null` if it isn't saved or is invalid.
+	 *
 	 * @template {keyof AjaxBlockConfigSchema} Domain
 	 * @template {keyof AjaxBlockConfigSchema[Domain]} Key
 	 * @param {Domain} domain
@@ -7974,20 +8119,24 @@ class AjaxBlockConfigStore {
 	 * @returns {ParsedFor<Domain, Key> | null}
 	 */
 	static getParsed(domain, key, validate) {
-		return this.parseOption(this.getOptionKey(domain, key), validate);
+		return AjaxBlockConfigStore.parseOption(AjaxBlockConfigStore.getOptionKey(domain, key), validate);
 	}
 
 	/**
-	 * @template {keyof typeof AjaxBlockConfigStore.optionKeys.legacy} Domain
-	 * @param {Domain} domain
+	 * Gets the parsed value of a legacy config option, or `null` if it isn't saved or is invalid.
+	 *
+	 * @param {AjaxBlockConfigDomains} domain
 	 * @param {ParsedConfigValidator<Record<string, any>>} validate
 	 * @returns {Record<string, any> | null}
 	 */
 	static getLegacyParsed(domain, validate) {
-		return this.parseOption(this.getLegacyOptionKey(domain), validate);
+		return AjaxBlockConfigStore.parseOption(AjaxBlockConfigStore.getLegacyOptionKey(domain), validate);
 	}
 
 	/**
+	 * Parses and validates a user option saved as JSON. Invalid values are logged and treated
+	 * as unsaved.
+	 *
 	 * @template T
 	 * @param {string} key
 	 * @param {ParsedConfigValidator<T>} validate
@@ -8016,6 +8165,8 @@ class AjaxBlockConfigStore {
 	}
 
 	/**
+	 * Checks whether a config option is saved, regardless of whether its value is valid.
+	 *
 	 * @template {keyof AjaxBlockConfigSchema} Domain
 	 * @template {keyof AjaxBlockConfigSchema[Domain]} Key
 	 * @param {Domain} domain
@@ -8023,29 +8174,36 @@ class AjaxBlockConfigStore {
 	 * @returns {boolean}
 	 */
 	static exists(domain, key) {
-		const optionKey = this.getOptionKey(domain, key);
+		const optionKey = AjaxBlockConfigStore.getOptionKey(domain, key);
 		return typeof mw.user.options.get(optionKey) === 'string';
 	}
 
 	/**
-	 * @param {keyof AjaxBlockConfigSchema} domain
+	 * Checks whether any config option of the current version is saved in the given domain.
+	 *
+	 * @param {AjaxBlockConfigDomains} domain
 	 * @returns {boolean}
 	 */
 	static existsAny(domain) {
-		const keys = typedKeys(this.optionKeys.current[domain]);
-		return keys.some((key) => this.exists(domain, key));
+		const keys = typedKeys(AjaxBlockConfigStore.OPTION_KEYS.current[domain]);
+		return keys.some((key) => AjaxBlockConfigStore.exists(domain, key));
 	}
 
 	/**
-	 * @param {keyof typeof AjaxBlockConfigStore.optionKeys.legacy} domain
+	 * Checks whether the legacy config is saved in the given domain.
+	 *
+	 * @param {AjaxBlockConfigDomains} domain
 	 * @returns {boolean}
 	 */
 	static existsLegacy(domain) {
-		const optionKey = this.getLegacyOptionKey(domain);
+		const optionKey = AjaxBlockConfigStore.getLegacyOptionKey(domain);
 		return typeof mw.user.options.get(optionKey) === 'string';
 	}
 
 	/**
+	 * Gets a map of the wikis where local config exists. This is a new object every time,
+	 * so it can be safely modified.
+	 *
 	 * @returns {Record<string, string>} <wikiID, apiUrl>
 	 */
 	static getMutableWikiMap() {
@@ -8054,30 +8212,35 @@ class AjaxBlockConfigStore {
 			isObject(value) &&
 			Object.values(value).every((v) => typeof v === 'string');
 
-		const parsed = this.parseOption(this.localexists, validate);
+		const parsed = AjaxBlockConfigStore.parseOption(AjaxBlockConfigStore.OPTION_KEYS.localexists, validate);
 		return parsed || Object.create(null);
 	}
 
 	/**
+	 * Gets the legacy config of both domains.
+	 *
 	 * @private
 	 */
 	static getLegacy() {
 		/** @type {ParsedConfigValidator<Record<string, any>>} */
 		const validate = (value) => $.isPlainObject(value);
 		return {
-			local: /** @type {?AjaxBlockLegacyConfigLocal} */ (this.getLegacyParsed('local', validate)) || undefined,
-			global: /** @type {?AjaxBlockLegacyConfigGlobal} */ (this.getLegacyParsed('global', validate)) || undefined,
+			local: /** @type {?AjaxBlockLegacyConfigLocal} */ (AjaxBlockConfigStore.getLegacyParsed('local', validate)) || undefined,
+			global: /** @type {?AjaxBlockLegacyConfigGlobal} */ (AjaxBlockConfigStore.getLegacyParsed('global', validate)) || undefined,
 		};
 	}
 
 	/**
+	 * Creates an object to pass to {@link AjaxBlockConfig.saveOptions} to delete all options
+	 * in the given domain.
+	 *
 	 * @param {AjaxBlockConfigDomains} domain
 	 * @returns {Record<string, null>}
 	 */
 	static getOptionsForReset(domain) {
 		/** @type {Record<string, null>} */
 		const ret = Object.create(null);
-		for (const optionKey of Object.values(this.optionKeys.current[domain])) {
+		for (const optionKey of Object.values(AjaxBlockConfigStore.OPTION_KEYS.current[domain])) {
 			ret[optionKey] = null;
 		}
 		return ret;
@@ -8147,6 +8310,8 @@ class AjaxBlockConfigStore {
 	}
 
 	/**
+	 * Checks whether the local config of the given type is set to override the global one.
+	 *
 	 * @param {DialogOptionType} type
 	 * @returns {boolean}
 	 */
@@ -8160,6 +8325,8 @@ class AjaxBlockConfigStore {
 	}
 
 	/**
+	 * Gets block presets by name, from one domain or with both domains merged.
+	 *
 	 * @param {AjaxBlockConfigDomains | 'merged'} format
 	 * @returns {Map<string, BlockPreset>}
 	 */
@@ -8171,6 +8338,9 @@ class AjaxBlockConfigStore {
 	}
 
 	/**
+	 * Gets custom reasons. If no domain is specified, the local and global ones are merged,
+	 * unless the local ones override the global ones.
+	 *
 	 * @param {BlockActions} action
 	 * @param {AjaxBlockConfigDomains} [domain]
 	 * @returns {string[]}
@@ -8191,6 +8361,8 @@ class AjaxBlockConfigStore {
 	}
 
 	/**
+	 * Converts this config to the format to save, with default values omitted.
+	 *
 	 * @returns {AjaxBlockConfigSchema}
 	 */
 	getSchema() {
@@ -8231,6 +8403,8 @@ class AjaxBlockConfigStore {
 	}
 
 	/**
+	 * Converts presets to the format to save, omitting parameters that have default values.
+	 *
 	 * @template {string | AjaxBlockConfigBlockPresetOptionsField} K
 	 * @param {Map<K, BlockPreset | BlockPresetJson>} presetMap
 	 * @param {boolean} autoFilter Whether to automatically filter out preset JSONs with empty `params` objects.
@@ -8256,6 +8430,8 @@ class AjaxBlockConfigStore {
 	}
 
 	/**
+	 * Omits custom reasons that are empty and don't override the global ones.
+	 *
 	 * @param {Record<AjaxBlockConfigDomains, Record<BlockActions, AjaxBlockConfigSchemaData<string[]>>>} cfgCustomReasons
 	 * @returns {Record<AjaxBlockConfigDomains, Partial<Record<BlockActions, AjaxBlockConfigSchemaData<string[]>>>>}
 	 */
@@ -8278,17 +8454,19 @@ class AjaxBlockConfigStore {
 	}
 
 	/**
+	 * Omits language settings that have default values.
+	 *
 	 * @param {AjaxBlockLanguageConfig} cfgLangs
 	 * @returns {Partial<AjaxBlockLanguageConfig>}
 	 */
 	static compactLangs(cfgLangs) {
 		const /** @type {Partial<AjaxBlockLanguageConfig>} */ ret = Object.create(null);
 
-		if (!arraysEqual(cfgLangs.used, AjaxBlockConfigLanguageOptions.defaults.used)) {
+		if (!arraysEqual(cfgLangs.used, AjaxBlockConfigLanguageOptions.DEFAULTS.used)) {
 			ret.used = cfgLangs.used;
 		}
 
-		if (cfgLangs.default !== AjaxBlockConfigLanguageOptions.defaults.default) {
+		if (cfgLangs.default !== AjaxBlockConfigLanguageOptions.DEFAULTS.default) {
 			ret.default = cfgLangs.default;
 		}
 
@@ -8296,13 +8474,15 @@ class AjaxBlockConfigStore {
 	}
 
 	/**
+	 * Omits warning settings that have default values.
+	 *
 	 * @param {AjaxBlockWarningConfig} cfgWarnings
-	 * @returns {import('ts-essentials').DeepPartial<AjaxBlockWarningConfig>}
+	 * @returns {DeepPartial<AjaxBlockWarningConfig>}
 	 */
 	static compactWarnings(cfgWarnings) {
-		/** @type {import('ts-essentials').DeepPartial<AjaxBlockWarningConfig>} */
+		/** @type {DeepPartial<AjaxBlockWarningConfig>} */
 		const cfg = Object.create(null);
-		const defaults = AjaxBlockConfigWarningOptions.defaults.enabled;
+		const defaults = AjaxBlockConfigWarningOptions.DEFAULTS.enabled;
 
 		for (const [key, obj] of typedEntries(cfgWarnings)) {
 			for (const [context, enabled] of typedEntries(obj)) {
@@ -8317,9 +8497,20 @@ class AjaxBlockConfigStore {
 	}
 }
 /**
- * @type {{ current: OptionKeysFromSchema; legacy: { local: string; global: string; }; }}
+ * Keys of the user options that store the config.
+ *
+ * * `current` - Options of the current version. All options in a domain are deleted when it is reset.
+ * * `legacy` - Options of v1, which are removed when the config is saved.
+ * * `localexists` - A global option that tracks the wikis where local options exist. This isn't in
+ *   `current.global` because it isn't a setting and must not be deleted along with the global config.
+ *
+ * @type {{
+ *   readonly current: OptionKeysFromSchema;
+ *   readonly legacy: Readonly<Record<AjaxBlockConfigDomains, string>>;
+ *   readonly localexists: string;
+ * }}
  */
-AjaxBlockConfigStore.optionKeys = {
+AjaxBlockConfigStore.OPTION_KEYS = {
 	current: {
 		local: {
 			presets: 'userjs-ajaxblock2-local-presets',
@@ -8336,23 +8527,42 @@ AjaxBlockConfigStore.optionKeys = {
 		local: 'userjs-ajaxblock',
 		global: 'userjs-ajaxblock-global',
 	},
+	localexists: 'userjs-ajaxblock2-global-localexists',
 };
-AjaxBlockConfigStore.localexists = 'userjs-ajaxblock2-global-localexists';
 
+/**
+ * The config page, which is shown on Special:AjaxBlockConfig and Special:ABC.
+ */
 class AjaxBlockConfig {
 
+	/**
+	 * Checks whether the current page is the config page.
+	 *
+	 * @returns {boolean}
+	 */
 	static isConfigPage() {
 		return mw.config.get('wgNamespaceNumber') === -1 && /^(?:AjaxBlockConfig|ABC)$/i.test(mw.config.get('wgTitle'));
 	}
 
+	/**
+	 * Gets the modules needed only on the config page. The array is empty on other pages.
+	 *
+	 * @returns {string[]}
+	 */
 	static getDependencies() {
-		return !this.isConfigPage() ? [] : [
+		return !AjaxBlockConfig.isConfigPage() ? [] : [
 			'jquery.makeCollapsible',
 			'oojs-ui.styles.icons-movement',
 			'mediawiki.ForeignApi',
 		];
 	}
 
+	/**
+	 * Sets the page title and shows a loading message until {@link init} or {@link fail} is called.
+	 *
+	 * @returns {PromiseLike<?Element>} The content element, or `null` if the page has no element
+	 * to show the config in.
+	 */
 	static preparePage() {
 		return $.ready.then(() => {
 			const title = Messages.get('ajaxblock-config-title');
@@ -8365,7 +8575,7 @@ class AjaxBlockConfig {
 			}
 			heading.textContent = title;
 
-			const spinner = BlockLinkUtil.getSpinner();
+			const spinner = BlockLinkUtils.getSpinner();
 			spinner.style.marginLeft = '0.5em';
 			content.replaceChildren(
 				Messages.get('ajaxblock-config-loading'),
@@ -8377,6 +8587,8 @@ class AjaxBlockConfig {
 	}
 
 	/**
+	 * Notifies the user that the config page couldn't be loaded.
+	 *
 	 * @param {?Element} content
 	 * @returns {void}
 	 */
@@ -8395,6 +8607,8 @@ class AjaxBlockConfig {
 	}
 
 	/**
+	 * Creates the config interface, and shows it when all presets have been applied to their fields.
+	 *
 	 * @param {Element} content
 	 * @returns {void}
 	 */
@@ -8481,7 +8695,7 @@ class AjaxBlockConfig {
 		 */
 		this.mainOptions = /** @type {AjaxBlockConfigDomains[]} */ (['local', 'global']).reduce((acc, domain) => {
 			acc[domain] = {
-				presetOptions: new AjaxBlockConfigBlockPresetOptions(domain, this.indexLayout),
+				presetOptions: new AjaxBlockConfigBlockPresetOptions(domain),
 				blockReasonOptions: new AjaxBlockConfigCustomReasonOptions('block', domain, this.indexLayout),
 				unblockReasonOptions: new AjaxBlockConfigCustomReasonOptions('unblock', domain, this.indexLayout),
 			};
@@ -8536,18 +8750,20 @@ class AjaxBlockConfig {
 	 * @private
 	 */
 	registerEvents() {
-		// On panel activation, clear any automatically assigned focus within the panel
+		// On panel activation, show the Save button only if the panel has settings to save,
+		// and clear any automatically assigned focus within the panel
 		Object.values(this.panels).forEach((panel) => {
 			panel.on('active', (activated) => {
-				this.saveButton.toggle(panel.getName() !== 'misc');
-				if (activated) {
-					requestAnimationFrame(() => {
-						const activeEl = document.activeElement;
-						if (activeEl instanceof HTMLElement && panel.$element.has(activeEl).length) {
-							activeEl.blur();
-						}
-					});
+				if (!activated) {
+					return;
 				}
+				this.saveButton.toggle(panel.getName() !== 'misc');
+				requestAnimationFrame(() => {
+					const activeEl = document.activeElement;
+					if (activeEl instanceof HTMLElement && panel.$element.has(activeEl).length) {
+						activeEl.blur();
+					}
+				});
 			});
 		});
 
@@ -8578,12 +8794,16 @@ class AjaxBlockConfig {
 		const onChange = OO.ui.debounce(updateReasons, 1000);
 		this.getBlockReasonOptions('global').getTextInput().on('change', onChange);
 		this.getBlockReasonOptions('local').getTextInput().on('change', onChange);
+		this.getBlockReasonOptions('local').onOverrideChange(onChange);
 
 		// Save options when the Save button is clicked
-		this.saveButton.on('click', () => {
+		this.saveButton.on('click', async () => {
 			this.overlay.toggle(true);
 			try {
-				this.save();
+				await this.save();
+			} catch (e) {
+				console.error(e);
+				mw.notify(Messages.get('ajaxblock-config-notify-save-failure'), { type: 'error' });
 			} finally {
 				this.overlay.toggle(false);
 			}
@@ -8628,6 +8848,8 @@ class AjaxBlockConfig {
 	}
 
 	/**
+	 * Resets the fields of the local config to their default values.
+	 *
 	 * @returns {void}
 	 * @private
 	 * @todo This should update data in {@link AjaxBlockConfigStore}.
@@ -8639,6 +8861,9 @@ class AjaxBlockConfig {
 	}
 
 	/**
+	 * Resets the fields of the global config, including languages and warnings, to their default
+	 * values.
+	 *
 	 * @returns {void}
 	 * @private
 	 * @todo This should update data in {@link AjaxBlockConfigStore}.
@@ -8678,7 +8903,9 @@ class AjaxBlockConfig {
 			}, ''),
 			assertuser: wgUserName,
 		}).then(() => {
-			mw.user.options.set(change);
+			if (!foreignApi) {
+				mw.user.options.set(change);
+			}
 			return null;
 		}).catch((_, err) => {
 			console.warn(err);
@@ -8687,7 +8914,8 @@ class AjaxBlockConfig {
 	}
 
 	/**
-	 * Saves user options via the API.
+	 * Simulates {@link saveOptions} for debugging, without sending a request. This randomly fails
+	 * with a probability of 10%.
 	 *
 	 * @param {Record<string, ?string>} _change
 	 * @param {'options' | 'globalpreferences'} _action
@@ -8710,6 +8938,9 @@ class AjaxBlockConfig {
 	}
 
 	/**
+	 * Validates and saves the config. The user is asked to confirm if there are empty presets,
+	 * which will be removed.
+	 *
 	 * @returns {Promise<void>}
 	 * @private
 	 */
@@ -8791,8 +9022,14 @@ class AjaxBlockConfig {
 	}
 
 	/**
+	 * Converts a config to the option changes to save. Only options with different values are
+	 * included.
+	 *
+	 * This also handles the deletion of legacy options and the list of wikis with local config.
+	 *
 	 * @param {AjaxBlockConfigSchema} schema
 	 * @returns {Record<AjaxBlockConfigDomains, Record<string, ?string>>}
+	 * @private
 	 */
 	static mapChanges(schema) {
 		let localExists = false;
@@ -8841,7 +9078,7 @@ class AjaxBlockConfig {
 		);
 
 		// Remove legacy config options if present
-		const legacyOptionKeys = AjaxBlockConfigStore.optionKeys.legacy;
+		const legacyOptionKeys = AjaxBlockConfigStore.OPTION_KEYS.legacy;
 		if (AjaxBlockConfigStore.existsLegacy('local')) {
 			change.local[legacyOptionKeys.local] = null;
 		}
@@ -8873,6 +9110,9 @@ class AjaxBlockConfig {
 	}
 
 	/**
+	 * Builds the config to save from the current field values. Empty presets are returned
+	 * separately.
+	 *
 	 * @returns {{ data: AjaxBlockConfigSchema; emptyPresets: Record<AjaxBlockConfigDomains, BuiltBlockPresetMap>; }}
 	 * @private This method is specifically for {@link save}.
 	 */
@@ -8894,14 +9134,11 @@ class AjaxBlockConfig {
 			const /** @type {PartialBlockPresetJson[]} */ presetJsons = [];
 
 			for (const [field, json] of AjaxBlockConfigStore.compactPresets(fullParamMap, false)) {
-				if (field.isDefaultPreset() && $.isEmptyObject(json.params)) {
-					// Filter unmodified default presets
-					continue;
-				}
-				if ($.isEmptyObject(json.params)) {
-					emptyPresets[domain].set(field, json);
-				} else {
+				if (!$.isEmptyObject(json.params)) {
 					presetJsons.push(json);
+				} else if (!field.isDefaultPreset()) {
+					// Unmodified default presets aren't empty presets; they just don't need to be saved
+					emptyPresets[domain].set(field, json);
 				}
 			}
 
@@ -8943,8 +9180,11 @@ class AjaxBlockConfig {
 	}
 
 	/**
+	 * Asks the user to confirm the removal of empty presets.
+	 *
 	 * @param {Record<AjaxBlockConfigDomains, BuiltBlockPresetMap>} emptyPresets
 	 * @returns {JQuery.Promise<boolean>}
+	 * @private
 	 */
 	static confirmPresetRemoval(emptyPresets) {
 		const $msg = $('<div>').append(
@@ -9020,18 +9260,23 @@ class AjaxBlockConfig {
 			return;
 		}
 
-		const promises = [];
-		if (hasLocal) {
-			promises.push(AjaxBlockConfig.saveOptions(change.local, 'options'));
-		}
+		// Save global options first. The legacy local config contains settings that are now global,
+		// so it must not be deleted until they are saved. If this fails, retry on the next page load.
 		if (hasGlobal) {
-			promises.push(AjaxBlockConfig.saveOptions(change.global, 'globalpreferences'));
+			const $error = await AjaxBlockConfig.saveOptions(change.global, 'globalpreferences');
+			if ($error) {
+				return;
+			}
 		}
-
-		await Promise.all(promises);
+		if (hasLocal) {
+			await AjaxBlockConfig.saveOptions(change.local, 'options');
+		}
 	}
 }
 
+/**
+ * Language options on the config page. These are always saved globally.
+ */
 class AjaxBlockConfigLanguageOptions {
 
 	constructor() {
@@ -9097,20 +9342,26 @@ class AjaxBlockConfigLanguageOptions {
 	}
 
 	/**
-	 * @returns {Partial<AjaxBlockLanguageConfig>}
+	 * Builds the language config from the current field values.
+	 *
+	 * @returns {Partial<AjaxBlockLanguageConfig>} Only the values that differ from the defaults.
 	 */
 	build() {
 		return AjaxBlockConfigStore.compactLangs({
 			used: /** @type {AjaxBlockLanguages[]} */ (this.ddUsedLanguages.getValue()),
-			default: /** @type {AjaxBlockLanguages} */ (DropdownUtil.getSelectedOptionValueThrow(this.ddDefaultLanguage)),
+			default: /** @type {AjaxBlockLanguages} */ (DropdownUtils.getSelectedOptionValueThrow(this.ddDefaultLanguage)),
 		});
 	}
 
 	/**
+	 * Gets the saved language config, with missing values filled in with the defaults.
+	 * The legacy configs are used only if there is no valid config in the current format.
+	 *
+	 * Note: This method must not depend on any modules.
+	 *
 	 * @param {AjaxBlockLegacyConfigLocal} [legacyLocalCfg]
 	 * @param {AjaxBlockLegacyConfigGlobal} [legacyGlobalCfg]
 	 * @returns {AjaxBlockLanguageConfig}
-	 * Note: This method must not depend on any modules.
 	 */
 	static getMerged(legacyLocalCfg, legacyGlobalCfg) {
 		const currentCfg = AjaxBlockConfigStore.getParsed('global', 'langs', (obj) => {
@@ -9118,7 +9369,7 @@ class AjaxBlockConfigLanguageOptions {
 				return false;
 			}
 
-			const supportedLangs = new Set(AjaxBlockConfigLanguageOptions.supported);
+			const supportedLangs = new Set(AjaxBlockConfigLanguageOptions.SUPPORTED);
 			if (
 				('used' in obj && (!Array.isArray(obj.used) || !obj.used.every((l) => supportedLangs.has(l)))) ||
 				('default' in obj && (typeof obj.default !== 'string' || !supportedLangs.has(obj.default)))
@@ -9129,7 +9380,7 @@ class AjaxBlockConfigLanguageOptions {
 			return true;
 		});
 		if (currentCfg) {
-			return $.extend(true, {}, this.defaults, currentCfg);
+			return $.extend(true, {}, AjaxBlockConfigLanguageOptions.DEFAULTS, currentCfg);
 		}
 
 		/**
@@ -9148,38 +9399,45 @@ class AjaxBlockConfigLanguageOptions {
 			}
 		}
 
-		return $.extend(true, {}, this.defaults);
+		return /** @type {AjaxBlockLanguageConfig} */ ($.extend(true, {}, AjaxBlockConfigLanguageOptions.DEFAULTS));
 	}
 
 	/**
+	 * Resets the fields to the defaults without saving them.
+	 *
 	 * @returns {this}
 	 */
 	reset() {
-		const defaults = AjaxBlockConfigLanguageOptions.defaults;
-		this.ddUsedLanguages.setValue(defaults.used);
-		this.ddUsedLanguages.setValue(defaults.default);
+		const defaults = AjaxBlockConfigLanguageOptions.DEFAULTS;
+		this.ddUsedLanguages.setValue([...defaults.used]);
+		this.ddDefaultLanguage.getMenu().selectItemByData(defaults.default);
 		return this;
 	}
 }
 /**
- * @type {AjaxBlockLanguages[]}
+ * @type {ReadonlyArray<AjaxBlockLanguages>}
  */
-AjaxBlockConfigLanguageOptions.supported = ['en', 'ja'];
+AjaxBlockConfigLanguageOptions.SUPPORTED = ['en', 'ja'];
 /**
- * @type {AjaxBlockLanguageConfig}
+ * @type {DeepReadonly<AjaxBlockLanguageConfig>}
  */
-AjaxBlockConfigLanguageOptions.defaults = {
+AjaxBlockConfigLanguageOptions.DEFAULTS = {
 	used: ['en'],
 	default: 'en',
 };
 
+/**
+ * Warning options on the config page. These are always saved globally.
+ */
 class AjaxBlockConfigWarningOptions {
 
 	constructor() {
 		const config = AjaxBlockServices.getConfig();
 
 		/**
-		 * @type {Record<WarningKeys, Record<'cbOneClick' | 'cbDialog', OO.ui.CheckboxInputWidget>>}
+		 * Checkboxes for each warning option, keyed by warning key and context.
+		 *
+		 * @type {Record<WarningKeys, Record<WarningContext, OO.ui.CheckboxInputWidget>>}
 		 * @readonly
 		 * @private
 		 */
@@ -9201,25 +9459,26 @@ class AjaxBlockConfigWarningOptions {
 			label: Messages.get('ajaxblock-config-label-reset'),
 			flags: ['destructive'],
 			disabled: OO.compare(
-				AjaxBlockConfigWarningOptions.defaults.enabled,
+				AjaxBlockConfigWarningOptions.DEFAULTS.enabled,
 				config.getWarningOptions()
 			),
 		});
 
 		const $tbody = $('<tbody>');
 		for (const [key, enabled] of typedEntries(config.getWarningOptions())) {
-			const disabled = AjaxBlockConfigWarningOptions.defaults.disabled[key];
+			const disabled = AjaxBlockConfigWarningOptions.DEFAULTS.disabled[key];
 
-			const cbOneClick = new OO.ui.CheckboxInputWidget({
-				selected: AjaxBlockConfigWarningOptions.resolveEnabled(key, 'oneclick', enabled.oneclick),
-				disabled: disabled.oneclick,
-			});
-			const cbDialog = new OO.ui.CheckboxInputWidget({
-				selected: AjaxBlockConfigWarningOptions.resolveEnabled(key, 'dialog', enabled.dialog),
-				disabled: disabled.dialog,
-			});
-
-			this.map[key] = { cbOneClick, cbDialog };
+			const checkboxes = {
+				oneclick: new OO.ui.CheckboxInputWidget({
+					selected: enabled.oneclick,
+					disabled: disabled.oneclick,
+				}),
+				dialog: new OO.ui.CheckboxInputWidget({
+					selected: enabled.dialog,
+					disabled: disabled.dialog,
+				}),
+			};
+			this.map[key] = checkboxes;
 
 			// Only hide the rows for unsupported features, so that their values are retained on save
 			const isDeferredKey = key === 'block-deferred' || key === 'block-undefer';
@@ -9242,8 +9501,8 @@ class AjaxBlockConfigWarningOptions {
 					// - ajaxblock-config-label-warning-unblock-self
 					// - ajaxblock-config-label-warning-unblock-ignorepredefined
 					$('<td>').text(Messages.get(`ajaxblock-config-label-warning-${key}`)),
-					$('<td>').append(cbOneClick.$element),
-					$('<td>').append(cbDialog.$element)
+					$('<td>').append(checkboxes.oneclick.$element),
+					$('<td>').append(checkboxes.dialog.$element)
 				).toggle(supportedBlockParams.deferred || !isDeferredKey)
 			);
 		}
@@ -9285,8 +9544,8 @@ class AjaxBlockConfigWarningOptions {
 	registerEvents() {
 		// Enable or disable the reset button when checkboxes change,
 		// depending on whether the current settings differ from the defaults
-		for (const { cbOneClick, cbDialog } of Object.values(this.map)) {
-			for (const cb of [cbOneClick, cbDialog]) {
+		for (const checkboxes of Object.values(this.map)) {
+			for (const cb of Object.values(checkboxes)) {
 				cb.on('change', () => {
 					if (this.isResetting) {
 						return;
@@ -9300,17 +9559,21 @@ class AjaxBlockConfigWarningOptions {
 		// Reset settings to their default values when the reset button is clicked
 		this.resetButton.on('click', () => {
 			this.reset();
-			this.resetButton.setDisabled(true);
 		});
 	}
 
+	/**
+	 * Builds the warning config from the current checkbox states.
+	 *
+	 * @returns {DeepPartial<AjaxBlockWarningConfig>} Only the values that differ from the defaults.
+	 */
 	build() {
 		const /** @type {AjaxBlockWarningConfig} */ cfg = Object.create(null);
 
-		for (const [key, { cbOneClick, cbDialog }] of typedEntries(this.map)) {
+		for (const [key, { oneclick, dialog }] of typedEntries(this.map)) {
 			cfg[key] = {
-				oneclick: AjaxBlockConfigWarningOptions.resolveEnabled(key, 'oneclick', cbOneClick.isSelected()),
-				dialog: AjaxBlockConfigWarningOptions.resolveEnabled(key, 'dialog', cbDialog.isSelected()),
+				oneclick: oneclick.isSelected(),
+				dialog: dialog.isSelected(),
 			};
 		}
 
@@ -9318,26 +9581,12 @@ class AjaxBlockConfigWarningOptions {
 	}
 
 	/**
-	 * Resolves the effective enabled state for a warning option.
+	 * Gets the saved warning config, merged over the legacy config and the defaults.
 	 *
-	 * If the corresponding checkbox is configured as disabled, the enabled
-	 * state is forced to the predefined default value. Otherwise, the
-	 * provided enabled state is returned unchanged.
+	 * Note: This method must not depend on any modules.
 	 *
-	 * @param {WarningKeys} key Warning option key.
-	 * @param {WarningContext} context Context in which the option is used.
-	 * @param {boolean} enabled User-provided enabled state.
-	 * @returns {boolean} Effective enabled state.
-	 */
-	static resolveEnabled(key, context, enabled) {
-		const isCheckboxDisabled = this.defaults.disabled[key][context];
-		return isCheckboxDisabled ? this.defaults.enabled[key][context] : enabled;
-	}
-
-	/**
 	 * @param {AjaxBlockLegacyConfigLocal} [legacyCfg]
 	 * @returns {AjaxBlockWarningConfig}
-	 * Note: This method must not depend on any modules.
 	 */
 	static getMerged(legacyCfg) {
 		const currentCfg = AjaxBlockConfigStore.getParsed('global', 'warnings', (obj) => {
@@ -9353,25 +9602,37 @@ class AjaxBlockConfigWarningOptions {
 		const merged = $.extend(
 			true,
 			{},
-			AjaxBlockConfigWarningOptions.defaults.enabled,
+			AjaxBlockConfigWarningOptions.DEFAULTS.enabled,
 			AjaxBlockConfigWarningOptions.mapLegacyConfig(legacyCfg && legacyCfg.warning),
 			currentCfg
 		);
 
+		// Discard saved values for options that no longer exist
+		for (const key of typedKeys(merged)) {
+			if (!(key in AjaxBlockConfigWarningOptions.DEFAULTS.enabled)) {
+				delete merged[key];
+			}
+		}
+
 		// Ignore saved values for options that are no longer configurable
-		for (const key of typedKeys(this.defaults.disabled)) {
-			for (const context of this.contexts) {
-				merged[key][context] = this.resolveEnabled(key, context, merged[key][context]);
+		for (const key of typedKeys(AjaxBlockConfigWarningOptions.DEFAULTS.disabled)) {
+			for (const context of AjaxBlockConfigWarningOptions.CONTEXTS) {
+				if (AjaxBlockConfigWarningOptions.DEFAULTS.disabled[key][context]) {
+					merged[key][context] = AjaxBlockConfigWarningOptions.DEFAULTS.enabled[key][context];
+				}
 			}
 		}
 		return merged;
 	}
 
 	/**
+	 * Converts the legacy warning config to the current format.
+	 *
+	 * Note: This method must not depend on any modules.
+	 *
 	 * @param {AjaxBlockLegacyConfigLocal['warning']} [cfg]
 	 * @returns {Partial<AjaxBlockWarningConfig> | undefined}
 	 * @private
-	 * Note: This method must not depend on any modules.
 	 */
 	static mapLegacyConfig(cfg) {
 		if (!cfg) {
@@ -9396,7 +9657,7 @@ class AjaxBlockConfigWarningOptions {
 			for (const [legacyKey, enabled] of typedEntries(config)) {
 				const keys = map[legacyKey];
 				for (const key of keys) {
-					setProp(ret, key, context, this.resolveEnabled(key, context, enabled));
+					setProp(ret, key, context, enabled);
 				}
 			}
 		}
@@ -9404,35 +9665,36 @@ class AjaxBlockConfigWarningOptions {
 	}
 
 	/**
+	 * Resets the fields to the defaults without saving them.
+	 *
 	 * @returns {this}
 	 */
 	reset() {
 		this.isResetting = true;
 
-		const defaults = AjaxBlockConfigWarningOptions.defaults.enabled;
-		for (const [key, { cbOneClick, cbDialog }] of typedEntries(this.map)) {
-			const cbMap = {
-				oneclick: cbOneClick,
-				dialog: cbDialog,
-			};
-			for (const [context, cb] of typedEntries(cbMap)) {
-				const enabled = AjaxBlockConfigWarningOptions.resolveEnabled(key, context, defaults[key][context]);
-				cb.setSelected(enabled);
+		const defaults = AjaxBlockConfigWarningOptions.DEFAULTS.enabled;
+		for (const [key, checkboxes] of typedEntries(this.map)) {
+			for (const [context, cb] of typedEntries(checkboxes)) {
+				cb.setSelected(defaults[key][context]);
 			}
 		}
 
 		this.isResetting = false;
+		this.resetButton.setDisabled(true);
 		return this;
 	}
 }
 /**
- * @type {WarningContext[]}
+ * @type {ReadonlyArray<WarningContext>}
  */
-AjaxBlockConfigWarningOptions.contexts = ['oneclick', 'dialog'];
+AjaxBlockConfigWarningOptions.CONTEXTS = ['oneclick', 'dialog'];
 /**
- * @type {Record<'enabled' | 'disabled', AjaxBlockWarningConfig>}
+ * - `enabled`: Whether each warning is enabled by default.
+ * - `disabled`: Whether each checkbox is disabled, i.e. always uses the value in `enabled`.
+ *
+ * @type {DeepReadonly<Record<'enabled' | 'disabled', AjaxBlockWarningConfig>>}
  */
-AjaxBlockConfigWarningOptions.defaults = {
+AjaxBlockConfigWarningOptions.DEFAULTS = {
 	enabled: {
 		'block-noreason': {
 			oneclick: true,
@@ -9597,6 +9859,16 @@ class AjaxBlockConfigDomainOptions {
 	overrideGlobal() {
 		return this.getDomain() === 'local' && this.cbOverrideGlobal.isSelected();
 	}
+
+	/**
+	 * Registers a callback to be called when the "override global" checkbox is toggled.
+	 *
+	 * @param {() => void} callback
+	 * @returns {void}
+	 */
+	onOverrideChange(callback) {
+		this.cbOverrideGlobal.on('change', callback);
+	}
 }
 
 /**
@@ -9606,21 +9878,14 @@ class AjaxBlockConfigBlockPresetOptions extends AjaxBlockConfigDomainOptions {
 
 	/**
 	 * @param {AjaxBlockConfigDomains} domain
-	 * @param {OO.ui.IndexLayout} indexLayout
 	 */
-	constructor(domain, indexLayout) {
+	constructor(domain) {
 		super(domain, 'presets');
 
 		const layout = new OO.ui.FieldsetLayout({
 			label: Messages.get('ajaxblock-config-label-presetreasons-layout'),
 		});
 
-		/**
-		 * @type {OO.ui.IndexLayout}
-		 * @readonly
-		 * @private
-		 */
-		this.indexLayout = indexLayout;
 		/**
 		 * @type {AjaxBlockConfigBlockPresetOptionsField[]}
 		 * @private
@@ -9792,12 +10057,12 @@ class AjaxBlockConfigBlockPresetOptions extends AjaxBlockConfigDomainOptions {
 			}
 			return true;
 		};
-		const currenctCfg = {
+		const currentCfg = {
 			local: AjaxBlockConfigStore.getParsed('local', 'presets', validate),
 			global: AjaxBlockConfigStore.getParsed('global', 'presets', validate),
 		};
 
-		for (const [domain, presetObj] of typedEntries(currenctCfg)) {
+		for (const [domain, presetObj] of typedEntries(currentCfg)) {
 			if (!presetObj) {
 				continue;
 			}
@@ -9829,11 +10094,12 @@ class AjaxBlockConfigBlockPresetOptions extends AjaxBlockConfigDomainOptions {
 	 * @returns {this}
 	 */
 	reset() {
-		for (const field of this.getFields()) {
+		// Iterate over a copy, since deleting a field removes it from the original array
+		for (const field of [...this.getFields()]) {
 			const name = field.getPresetName();
 			if (BlockPreset.isDefaultName(name)) {
 				ParamApplier.applyBlockParams(
-					BlockPreset.default[name],
+					BlockPreset.DEFAULT_PARAMS[name],
 					field,
 					{ hooks: { targetType: name } }
 				);
@@ -9867,7 +10133,7 @@ class AjaxBlockConfigBlockPresetOptionsField extends BlockField {
 		const {
 			collapsed = false,
 			presetName = '',
-			targets = typedKeys(BlockPreset.default),
+			targets = typedKeys(BlockPreset.DEFAULT_PARAMS),
 			validatePresetNames,
 			domain,
 		} = options;
@@ -10466,6 +10732,9 @@ class AjaxBlockConfigCustomReasonOptions extends AjaxBlockConfigDomainOptions {
 	}
 }
 
+/**
+ * The "misc" tab of the config page, used to purge the cache and delete saved configs.
+ */
 class AjaxBlockConfigMisc {
 
 	/**
@@ -10591,14 +10860,17 @@ class AjaxBlockConfigMisc {
 	}
 
 	/**
+	 * Registers a callback to run when the local or global config is deleted.
+	 *
 	 * @param {DeleteConfigCallback} callback
-	 * @todo Use this
 	 */
 	onConfigDeleted(callback) {
 		this.deleteConfigCallbacks.push(callback);
 	}
 
 	/**
+	 * Enables the Delete button only if at least one checkbox is selected.
+	 *
 	 * @private
 	 */
 	updateDeleteButtonAccessibility() {
@@ -10607,7 +10879,7 @@ class AjaxBlockConfigMisc {
 	}
 
 	/**
-	 * Retrives an object mapping from checkbox property names in `this` to
+	 * Retrieves an object mapping from checkbox property names in `this` to
 	 * the checked states of the checkboxes.
 	 * @private
 	 */
@@ -10656,14 +10928,8 @@ class AjaxBlockConfigMisc {
 	 * * Rewrites the help text for each checkbox in accordance with the `disabled` state.
 	 */
 	updateCheckboxes() {
-		const $deleteLocalHelp = this.getHelpElement('deletelocal');
-		if (AjaxBlockConfigStore.existsAny('local')) {
-			this.deleteLocal.setDisabled(false);
-			$deleteLocalHelp.text('');
-		} else {
-			this.deleteLocal.setSelected(false).setDisabled(true);
-			$deleteLocalHelp.text(Messages.get('ajaxblock-config-help-deletelocal-absent'));
-		}
+		this.updateDomainCheckbox('local');
+		this.updateDomainCheckbox('global');
 
 		const wikiMap = AjaxBlockConfigStore.getMutableWikiMap();
 		delete wikiMap[wgWikiID]; // The local wiki ID is irrelevant here
@@ -10691,16 +10957,28 @@ class AjaxBlockConfigMisc {
 			$deleteLocalAllHelp.html(Messages.get('ajaxblock-config-help-deletelocalall-absent'));
 		}
 
-		const $deleteGlobalHelp = this.getHelpElement('deleteglobal');
-		if (AjaxBlockConfigStore.existsAny('global')) {
-			this.deleteGlobal.setDisabled(false);
-			$deleteGlobalHelp.text('');
-		} else {
-			this.deleteGlobal.setSelected(false).setDisabled(true);
-			$deleteGlobalHelp.text(Messages.get('ajaxblock-config-help-deleteglobal-absent'));
-		}
-
 		requestAnimationFrame(() => this.updateDeleteButtonAccessibility());
+	}
+
+	/**
+	 * Updates the checkbox and help text for deleting the config of the given domain.
+	 *
+	 * @param {AjaxBlockConfigDomains} domain
+	 * @private
+	 */
+	updateDomainCheckbox(domain) {
+		const checkbox = domain === 'local' ? this.deleteLocal : this.deleteGlobal;
+		const $help = this.getHelpElement(`delete${domain}`);
+		if (AjaxBlockConfigStore.existsAny(domain)) {
+			checkbox.setDisabled(false);
+			$help.text('');
+		} else {
+			checkbox.setSelected(false).setDisabled(true);
+			// Messages used here:
+			// - ajaxblock-config-help-deletelocal-absent
+			// - ajaxblock-config-help-deleteglobal-absent
+			$help.text(Messages.get(`ajaxblock-config-help-delete${domain}-absent`));
+		}
 	}
 
 	/**
@@ -10711,7 +10989,7 @@ class AjaxBlockConfigMisc {
 	 * @private
 	 */
 	static getLinkFromWikiID(wikiID, apiUrl) {
-		const regex = /^\/\/[^/]+/;
+		const regex = /^(?:https?:)?\/\/[^/]+/;
 		const baseUrl = (apiUrl.match(regex) || [])[0] || apiUrl;
 		return /** @type {JQuery<HTMLAnchorElement>} */ ($('<a>'))
 			.prop({
@@ -10739,7 +11017,11 @@ class AjaxBlockConfigMisc {
 		// Purge cache
 		if (deleteFor.purgeCache) {
 			if (!DEBUG_MODE) {
-				for (const key of Object.values(AjaxBlockServices.getStorageKeys())) {
+				const storageKeys = [
+					...Object.values(AjaxBlockServices.getStorageKeys()),
+					...AjaxBlockConfigLanguageOptions.SUPPORTED.map((lang) => Messages.STORAGE_KEY_PREFIX + lang),
+				];
+				for (const key of storageKeys) {
 					mw.storage.remove(key);
 				}
 				promises.push($.Deferred().resolve(null).promise());
@@ -10833,9 +11115,8 @@ class AjaxBlockConfigMisc {
 		});
 
 		// Sync deleted wikiIDs to global
-		if (wikiIDsConfigDeleted.length) {
-			const change = AjaxBlockConfigMisc.getWikiIdOptions('delete', wikiIDsConfigDeleted);
-
+		const change = AjaxBlockConfigMisc.getWikiIdOptions('delete', wikiIDsConfigDeleted);
+		if (!$.isEmptyObject(change)) {
 			for (let i = 0; i <= 3; i++) {
 				const $error = await saveOptions(change, 'globalpreferences');
 				if (!$error) {
@@ -10874,15 +11155,17 @@ class AjaxBlockConfigMisc {
 	}
 
 	/**
-	 * @param {keyof LoadedMessages | HTMLElement} keyOrElement
-	 * @param {?JQuery<HTMLElement>} $errorInfo
+	 * Creates a list item showing the result of a deletion.
+	 *
+	 * @param {keyof LoadedMessages | HTMLElement} keyOrElement Label of the deleted item.
+	 * @param {?JQuery<HTMLElement>} $errorInfo Error details, or `null` if the deletion succeeded.
 	 * @returns {JQuery<HTMLElement>}
 	 * @private
 	 */
 	static getResult(keyOrElement, $errorInfo) {
 		const result = $errorInfo ? 'failure' : 'success';
 		const $li = $('<li>').append(
-			$('<img>').prop({ src: this.iconMap[result] }),
+			$('<img>').prop({ src: AjaxBlockConfigMisc.ICON_MAP[result] }),
 			keyOrElement instanceof HTMLElement ? keyOrElement : Messages.get(keyOrElement)
 		);
 
@@ -10929,12 +11212,15 @@ class AjaxBlockConfigMisc {
 		if (!changed) {
 			return Object.create(null); // No change needed
 		}
-		const key = AjaxBlockConfigStore.localexists;
+		const key = AjaxBlockConfigStore.OPTION_KEYS.localexists;
 		const value = $.isEmptyObject(cfg) ? null : JSON.stringify(cfg);
 		return { [key]: value };
 	}
 }
-AjaxBlockConfigMisc.iconMap = {
+/**
+ * @type {Readonly<Record<'success' | 'failure', string>>}
+ */
+AjaxBlockConfigMisc.ICON_MAP = {
 	success: 'https://upload.wikimedia.org/wikipedia/commons/thumb/b/b1/Antu_mail-mark-notjunk.svg/20px-Antu_mail-mark-notjunk.svg.png',
 	failure: 'https://upload.wikimedia.org/wikipedia/commons/thumb/5/57/Cross_reject.svg/20px-Cross_reject.svg.png',
 };
@@ -10969,7 +11255,7 @@ function clean(str) {
 }
 
 /**
- * @param {number} milliseconds Nagative values are rounded up to 0.
+ * @param {number} milliseconds Negative values are rounded up to 0.
  * @returns {Promise<void>}
  */
 function sleep(milliseconds) {
@@ -11205,7 +11491,7 @@ class AjaxBlockLogo {
 			display: 'inline-block',
 			color: 'var(--color-base, #202122)',
 		});
-		this.logo.innerHTML = AjaxBlockLogo.svg;
+		this.logo.innerHTML = AjaxBlockLogo.SVG;
 
 		/**
 		 * @type {number}
@@ -11245,7 +11531,7 @@ class AjaxBlockLogo {
 		this.logo.remove();
 	}
 }
-AjaxBlockLogo.svg =
+AjaxBlockLogo.SVG =
 `<svg
 	style="height: 100%; width: auto;"
 	version="1.1"
@@ -11313,6 +11599,14 @@ AjaxBlockLogo.svg =
  */
 /**
  * @template T
+ * @typedef {import('ts-essentials').DeepReadonly<T>} DeepReadonly
+ */
+/**
+ * @template T
+ * @typedef {import('ts-essentials').DeepPartial<T>} DeepPartial
+ */
+/**
+ * @template T
  * @typedef {import('./window/AjaxBlock').AjaxBlockConfigSchemaData<T>} AjaxBlockConfigSchemaData
  */
 /**
@@ -11334,7 +11628,7 @@ AjaxBlockLogo.svg =
  * @prop {boolean} [collapsed] Whether the preset field should be initialized in a collapsed state (default: `false`)
  * @prop {string} [presetName] The initial name of the preset.
  * @prop {NonNullable<BlockTargetType>[]} [targets] The target user types for the preset.
- * @prop {ParamApplierBlockParams} [params] The block parameters used to initialize the preset.
+ * @prop {DeepReadonly<ParamApplierBlockParams>} [params] The block parameters used to initialize the preset.
  * @prop {AjaxBlockConfigBlockPresetOptions['validatePresetNames']} validatePresetNames A callback that validates preset names.
  * @prop {AjaxBlockConfigDomains} domain The domain this preset field belongs to.
  */
