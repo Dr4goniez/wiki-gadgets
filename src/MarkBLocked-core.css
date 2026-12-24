@@ -33,9 +33,9 @@
 	border-radius: 0;
 	color: var(--color-base, #202122);
 	box-shadow: 0 3px 8px rgba(50, 50, 50, 0.35);
-	font-size: 12px;
+	font-size: 0.7rem;
 	padding: 4px;
-	max-width: 40% !important;
+	max-width: min(40em, calc(100vw - 2em)) !important;
 	width: auto !important;
 	overflow-wrap: anywhere;
 }
