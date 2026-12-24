@@ -5,7 +5,7 @@
  * to the special page.
  *
  * @author [[User:Dragoniez]]
- * @version 2.2.14
+ * @version 2.2.15
  * @see https://meta.wikimedia.org/wiki/User:Dragoniez/AjaxBlock
  */
 // <nowiki>
@@ -17,7 +17,7 @@
 (() => {
 // **********************************************************************
 
-const VERSION = '2.2.14';
+const VERSION = '2.2.15';
 const SCRIPT_NAME = 'AjaxBlock';
 const DEBUG_MODE = false;
 const VERBOSE = mw.config.get('wgUserName') === 'Dragoniez';
@@ -5011,6 +5011,18 @@ class BlockField extends WatchUserField {
 	}
 
 	/**
+	 * Sets the value of the {@link cbUserTalk} checkbox. If the option is unavailable with the current
+	 * block settings, the checkbox is left deselected.
+	 *
+	 * @param {boolean} disabled Whether to disable the target's access to their own talk page.
+	 * @returns {void}
+	 */
+	setUserTalkDisabled(disabled) {
+		this.cbUserTalk.setSelected(disabled);
+		this.refreshUserTalkAvailability();
+	}
+
+	/**
 	 * Sets the value of the {@link cbDeferredBlock} checkbox.
 	 *
 	 * @param {boolean} deferred
@@ -7317,7 +7329,7 @@ class ParamApplier {
 				setter: blockField.setDeferred.bind(blockField),
 			},
 			nousertalk: {
-				setter: blockField.cbUserTalk.setSelected.bind(blockField.cbUserTalk),
+				setter: blockField.setUserTalkDisabled.bind(blockField),
 			},
 			partial: {
 				setter: blockField.cbPartialBlock.setSelected.bind(blockField.cbPartialBlock),
@@ -7430,10 +7442,14 @@ class ParamApplier {
 
 		// Apply values
 		const entries = typedEntries(params);
-		const iPartial = entries.findIndex(([key]) => key === 'partial');
-		if (iPartial !== -1) {
-			// Move `partial` to last so that the event listener of the field is called last
-			entries.push(entries.splice(iPartial, 1)[0]);
+		// Move `partial` to the end so that the event listener of the field is called after the others.
+		// `nousertalk` must come even later, because its availability depends on `partial` and
+		// `namespacerestrictions`, and it's deselected if temporarily unavailable.
+		for (const lastKey of ['partial', 'nousertalk']) {
+			const i = entries.findIndex(([key]) => key === lastKey);
+			if (i !== -1) {
+				entries.push(entries.splice(i, 1)[0]);
+			}
 		}
 
 		const promises = /** @type {JQuery.Promise<?JQuery<HTMLElement>>[]} */ ([]);
